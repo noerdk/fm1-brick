@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Controls and settings reference
+    url: https://github.com/noerdk/fm1-brick/blob/main/port/CONTROLS.md
+    about: Every control, the port menu and per-firmware layouts.

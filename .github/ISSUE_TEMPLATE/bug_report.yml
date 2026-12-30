@@ -1,0 +1,42 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please **do not attach firmware packages, saves or screen captures of a firmware** (see CONTRIBUTING.md).
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options: [TrimUI Brick, TrimUI Brick Pro, Mac (desktop build), Other]
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: The port's version, and KNULLI's.
+      placeholder: "FM-1 v1.0.0, KNULLI ..."
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      description: Name and version (or its hub id). Not the file itself.
+      placeholder: "Hortator 1.0.1"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what happened, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The relevant part of ports/fm1/fm1.log.
+      render: text

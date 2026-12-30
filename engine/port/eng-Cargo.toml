@@ -1,0 +1,22 @@
+# fm1-eng (build/eng, its sources) built against the port's core (build/core = upstream 80943d6 +
+# engine/core-vs-upstream-80943d6.patch): the port's engine. Copied to build/port/eng/Cargo.toml.
+[package]
+name = "fm1-eng"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Allan Noer"]
+autobins = false
+autotests = false
+
+[features]
+default = ["h1core"]
+h1core = []
+
+[lib]
+path = "../../eng/crates/fm1-eng/src/lib.rs"
+
+[dependencies]
+fm1-core = { path = "../core/crates/fm1-core" }
+fm1-soc = { path = "../core/crates/fm1-soc" }
+libc = "0.2"

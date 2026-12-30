@@ -1,0 +1,20 @@
+[package]
+name = "fm1-brick"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allan Noer"]
+license = "MIT"
+
+[dependencies]
+fm1-soc = { path = "core/crates/fm1-soc" }
+fm1-eng = { path = "eng" }
+font8x8 = "0.3.1"
+sdl2 = "0.37"
+sha2 = "0.10"
+# (u3) the hub's card pictures: PNG and JPEG, decoded on a worker thread
+png = "0.18"
+zune-jpeg = { version = "0.5", default-features = false, features = ["std", "neon"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

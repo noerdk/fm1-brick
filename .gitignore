@@ -1,0 +1,14 @@
+/build/
+target/
+# never commit firmware, saves or anything generated from firmware runs
+*.fwsc
+*.fw
+*.bin
+*.profdata
+*.profraw
+*.bmp
+*.wav
+*.log
+saves/
+firmware/
+.DS_Store

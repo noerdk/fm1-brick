@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/fm1-eng", "vendor/fm1-emu/crates/fm1-isa", "vendor/fm1-emu/crates/fm1-core", "vendor/fm1-emu/crates/fm1-soc"]
+
+# (the vendored upstream crates inherit these: upstream's own workspace values at 59842ca)
+[workspace.package]
+version = "0.6.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+debug = 1
+lto = "thin"
+panic = "abort"

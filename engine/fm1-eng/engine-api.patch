@@ -1,0 +1,124 @@
+diff -ru -U1 a/crates/fm1-core/src/lib.rs b/crates/fm1-core/src/lib.rs
+--- a/crates/fm1-core/src/lib.rs	2026-12-13 02:18:46
++++ crates/fm1-core/src/lib.rs	2026-12-13 02:18:46
+@@ -228,3 +228,3 @@
+     /// Per interrupt depth: was the interrupted code in user mode (bit = depth).
+-    user_irq: u32,
++    pub user_irq: u32,
+     pub rets: u32,
+@@ -284,5 +284,5 @@
+     /// pc -> block+1 table (0 = none).
+-    bops: Vec<BOp>,
++    pub bops: Vec<BOp>,
+     /// `Fast::Swap`'s pairs: (head, second instruction, the head's length)
+-    swaps: Vec<(Fast, Fast, u8)>,
++    pub swaps: Vec<(Fast, Fast, u8)>,
+     blocks: Vec<Block>,
+@@ -1193,3 +1193,3 @@
+     #[inline]
+-    fn block_at<B: Bus>(&mut self, bus: &mut B, pc: u32) -> Result<Option<(usize, u32, u32)>, CoreError> {
++    pub fn block_at<B: Bus>(&mut self, bus: &mut B, pc: u32) -> Result<Option<(usize, u32, u32)>, CoreError> {
+         let xip = (0x0200_0000..0x0400_0000).contains(&pc);
+@@ -1781,3 +1781,3 @@
+     #[inline(always)]
+-    fn exec_fast<B: Bus>(&mut self, bus: &mut B, f: Fast, next_pc: u32) -> Option<u32> {
++    pub fn exec_fast<B: Bus>(&mut self, bus: &mut B, f: Fast, next_pc: u32) -> Option<u32> {
+         let base = |cpu: &Self, b: Base| match b { Base::Reg(r) => cpu.regs[r as usize], Base::Sp => cpu.sp };
+@@ -4420,3 +4420,3 @@
+ #[derive(Clone, Copy, Debug)]
+-enum Op { Add, Sub, RSub, Or, Xor, And, AndNot, Mul, Shl, Shr, Sar }
++pub enum Op { Add, Sub, RSub, Or, Xor, And, AndNot, Mul, Shl, Shr, Sar }
+ #[derive(Clone, Copy, Debug)]
+@@ -7576,7 +7576,7 @@
+ #[derive(Clone, Copy, Debug)]
+-struct BOp {
+-    fast: Fast,
+-    len: u8,
+-    careful: bool,
+-    pair_head: bool,
++pub struct BOp {
++    pub fast: Fast,
++    pub len: u8,
++    pub careful: bool,
++    pub pair_head: bool,
+     /// A pair head whose second instruction reads and writes no register the head writes: run
+@@ -7584,3 +7584,3 @@
+     /// runs it like any op. The careful path still runs it as a pair (`pair_head` stays set).
+-    glue: bool,
++    pub glue: bool,
+ }
+@@ -7590,3 +7590,3 @@
+     /// None: not worked out (never glued).
+-    fn regs_rw(&self) -> Option<(u16, u16)> {
++    pub fn regs_rw(&self) -> Option<(u16, u16)> {
+         let m = |r: u8| 1u16 << (r & 15);
+@@ -7699,3 +7699,3 @@
+     /// new one has to say: `swappable_with` is only sound if this is right.
+-    fn sets_flags(&self) -> bool {
++    pub fn sets_flags(&self) -> bool {
+         match *self {
+@@ -7728,3 +7728,3 @@
+     /// for `sets_flags`, so a new one has to say.
+-    fn reads_flags(&self) -> bool {
++    pub fn reads_flags(&self) -> bool {
+         match *self {
+@@ -7757,3 +7757,3 @@
+     /// May this op change pc to anything but the next instruction?
+-    fn may_jump(&self) -> bool {
++    pub fn may_jump(&self) -> bool {
+         matches!(
+@@ -7928,6 +7928,6 @@
+ #[derive(Clone, Copy, Debug)]
+-enum Base { Reg(u8), Sp }
++pub enum Base { Reg(u8), Sp }
+ 
+ #[derive(Clone, Copy, Debug)]
+-enum Cond {
++pub enum Cond {
+     Eq, Ne, LtU, GtU, LeU, GeU, LtS, GtS, LeS, GeS,
+@@ -8004,3 +8004,3 @@
+ #[derive(Clone, Copy, Debug)]
+-enum Fast {
++pub enum Fast {
+     Mov { d: u8, s: u8 },
+@@ -8150,3 +8150,3 @@
+ #[derive(Clone, Copy, Debug)]
+-enum RmwOp { Mov, Or, And, Xor, Add, Sub }
++pub enum RmwOp { Mov, Or, And, Xor, Add, Sub }
+ 
+@@ -9193 +9193,6 @@
+ 
++
++/// The engine API (visibility only): the front end's types for an external translator.
++pub mod engine_api {
++    pub use crate::{BOp, Base, Cond, Fast, Op, RmwOp};
++}
+diff -ru -U1 a/crates/fm1-soc/src/machine.rs b/crates/fm1-soc/src/machine.rs
+--- a/crates/fm1-soc/src/machine.rs	2026-12-13 02:18:46
++++ crates/fm1-soc/src/machine.rs	2026-12-13 02:18:46
+@@ -1377,3 +1377,3 @@
+     /// a tick already spent on cpu0's next instruction (`run_blocks`)
+-    pending_tick: bool,
++    pub pending_tick: bool,
+     /// why it halted, once it has
+diff -ru -U1 a/crates/fm1-soc/src/periph.rs b/crates/fm1-soc/src/periph.rs
+--- a/crates/fm1-soc/src/periph.rs	2026-12-13 02:18:46
++++ crates/fm1-soc/src/periph.rs	2026-12-13 02:18:46
+@@ -202,3 +202,3 @@
+     /// returns at once until then.
+-    pub(crate) next_due: u64,
++    pub next_due: u64,
+     /// At most this many ticks per stretch of compiled code (`tick_room`): with two cores the
+diff -ru -U1 a/crates/fm1-soc/src/ram.rs b/crates/fm1-soc/src/ram.rs
+--- a/crates/fm1-soc/src/ram.rs	2026-12-13 02:18:46
++++ crates/fm1-soc/src/ram.rs	2026-12-13 02:18:46
+@@ -3,3 +3,3 @@
+ pub struct Ram {
+-    data: Vec<u8>,
++    pub data: Vec<u8>,
+     /// Per 4-byte word: holds code the CPU has built blocks from (`mark_code`). The wasm JIT's
+@@ -8,3 +8,3 @@
+     /// 256-byte pages its stores all took the bus and left the compiled code: 2.7x slower.)
+-    code: Vec<u8>,
++    pub code: Vec<u8>,
+     /// Writes to code words so far: while it stays the same, no block built from RAM can have

@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<gameList>
+  <game>
+    <path>./FM-1.sh</path>
+    <name>FM-1</name>
+    <desc>Play M-VAVE FM-1 synth firmwares on the Brick: your own firmware files, or ones from the FM-1 hub. The FM-1 panel on screen, its knobs and keys on the Brick's buttons, USB MIDI and USB audio to a computer.</desc>
+    <developer>Noer</developer>
+    <publisher>Noer</publisher>
+    <genre>Music</genre>
+    <image>./fm1/cover.png</image>
+    <thumbnail>./fm1/cover.png</thumbnail>
+    <marquee>./fm1/marquee.png</marquee>
+  </game>
+</gameList>

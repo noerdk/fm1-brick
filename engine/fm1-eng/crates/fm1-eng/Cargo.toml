@@ -1,0 +1,17 @@
+[package]
+name = "fm1-eng"
+description = "A translating execution engine for FM-1 firmwares (M0: one core, AArch64 hosts)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Allan Noer"]
+
+[dependencies]
+fm1-core = { path = "../../vendor/fm1-emu/crates/fm1-core" }
+fm1-soc = { path = "../../vendor/fm1-emu/crates/fm1-soc" }
+libc = "0.2"
+
+[features]
+# built against the port's core instead of the vendored upstream copy (the port's
+# eng/Cargo.toml turns it on)
+h1core = []
