@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/brick-hero-black.jpg" alt="FM-1 running on a Brick Pro-style handheld" width="720">
+<img src="docs/images/banner.jpg" alt="FM-1 on two Brick Pro-style handhelds, white and black, over a neon synthwave grid">
 
 # FM-1 for the TrimUI Brick
 
@@ -96,7 +96,8 @@ knobs, and a keyboard you play with the D-pad and face buttons.
 <sub>The screens are drawn by the port itself (`FM1_RENDER`), with a made-up synth screen where a
 firmware's LCD would be, so no firmware's screen is shown. The device is a 3D model in the style
 of a Brick Pro ([docs/images/device/handheld.py](docs/images/device/handheld.py)), without its
-maker's names and logos.</sub>
+maker's names and logos. The banner at the top puts two of those renders on the ports-list
+artwork's scene ([port/art/cover.py](port/art/cover.py)).</sub>
 
 ## Install
 
