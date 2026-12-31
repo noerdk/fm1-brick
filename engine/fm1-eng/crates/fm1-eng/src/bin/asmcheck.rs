@@ -50,6 +50,9 @@ fn main() {
     t!("sdiv w0, w19, w20", |a| a.sdiv(0, 19, 20));
     t!("udiv w0, w19, w20", |a| a.udiv(0, 19, 20));
     t!("udiv x3, x1, x2", |a| a.udiv_x(3, 1, 2));
+    t!("umulh x1, x1, x3", |a| a.umulh(1, 1, 3));
+    t!("lsr x1, x1, #3", |a| a.lsr_imm64(1, 1, 3));
+    t!("cmp x2, x3", |a| a.addsub_reg(true, true, true, ZR, 2, 3, 0, 0));
     t!("mul x3, x3, x0", |a| a.madd(true, 3, 3, 0, 31));
     t!("msub x1, x3, x2, x1", |a| a.msub(true, 1, 3, 2, 1));
     t!("rev w19, w20", |a| a.rev(19, 20));

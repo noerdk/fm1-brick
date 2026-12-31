@@ -139,6 +139,50 @@ pub struct T4 {
     /// (M2c) reads inside ISRs are plain where `isr_watch` is off (the bus keeps no ISR books):
     /// computed in code
     pub isr_plain: bool,
+    /// the count without a divide at the chip's clock (`T4Fast`; at another clock, divided)
+    pub fast: Option<T4Fast>,
+}
+
+/// TIMER4's count, floor(d * rate / hz) as u32 for d cycles since its base, without a divide at
+/// one clock `hz`: with rate / hz = p / q in lowest terms and the largest s for which
+/// m = ceil(2^(64 + s) * p / q) < 2^64, the count is umulh(d, m) >> s. That is exact for every
+/// 64-bit d (as made: `new` keeps only such an m): m * q = 2^(64 + s) * p + e with 0 <= e < q, so
+/// d * m / 2^(64 + s) = d * p / q + d * e / (q * 2^(64 + s)), and with d * p = a * q + b (b < q)
+/// that is a + (b + d * e / 2^(64 + s)) / q, below a + 1 where (2^64 - 1) * e < 2^(64 + s)
+/// (Granlund and Montgomery's round-up method; at 240 MHz e = 2, s = 3). The two 64-bit divides
+/// of the general form cost a Cortex-A53 more than the rest of a polling round that reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct T4Fast {
+    pub hz: u64,
+    pub m: u64,
+    pub sh: u32,
+}
+
+impl T4Fast {
+    pub fn new(rate: u64, hz: u64) -> Option<T4Fast> {
+        fn gcd(mut a: u128, mut b: u128) -> u128 {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        }
+        if rate == 0 || hz == 0 {
+            return None;
+        }
+        let g = gcd(rate as u128, hz as u128);
+        let (p, q) = (rate as u128 / g, hz as u128 / g);
+        let bits = 128 - p.leading_zeros();
+        let s = (0..64u32).rev().find(|&s| bits + 64 + s <= 127 && (p << (64 + s)).div_ceil(q) <= u64::MAX as u128)?;
+        let k = 64 + s;
+        let m = (p << k).div_ceil(q);
+        let e = m * q - (p << k);
+        ((u64::MAX as u128) * e < 1u128 << k).then_some(T4Fast { hz, m: m as u64, sh: s })
+    }
+
+    /// The count compiled code computes with it.
+    pub fn count(&self, d: u64) -> u32 {
+        (((d as u128 * self.m as u128) >> 64) as u64 >> self.sh) as u32
+    }
 }
 
 /// The right-hand side of an I/O read-modify-write.
@@ -1127,9 +1171,9 @@ impl<'a> Tr<'a> {
 
     /// TIMER4's count into w1, as the bus's helper computes it (the hle1 core's compiled
     /// count, `Bus::jit_t4`): the clock at the running instruction (the entry's base + its
-    /// instructions run, `sync_in`), (now - base) * rate / hz. A read close after the last one
-    /// where the bus watches for polls, the timer off, the count not yet set up for code, or
-    /// core 1's view: to `other` (the helper). x0-x3.
+    /// instructions run, `sync_in`), (now - base) * rate / hz (without a divide: `T4Fast`). A
+    /// read close after the last one where the bus watches for polls, the timer off, the count
+    /// not yet set up for code, or core 1's view: to `other` (the helper). x0-x3.
     fn t4_count(&mut self, t: &T4, krem: u32, other: &mut Vec<usize>) {
         let to_other = |_: &mut Self, p: usize| other.push(p);
         let mut to_other = to_other;
@@ -1213,9 +1257,25 @@ impl<'a> Tr<'a> {
         for p in compute.into_iter().chain(none) {
             self.a.fix(p, c);
         }
-        // (now - base) * rate / hz, as q * rate + r * rate / hz (no overflow, the same quotient)
+        // (now - base) * rate / hz: at the clock `T4Fast` was made for without a divide (the
+        // same count), else as q * rate + r * rate / hz (no overflow, the same quotient)
         assert!(self.a.ldst_uimm(3, 1, 3, 0, t.base));
         self.a.addsub_reg(true, true, false, 1, 1, 3, 0, 0);
+        let mut fast_done = None;
+        if let Some(f) = t.fast {
+            assert!(self.a.ldst_uimm(3, 1, 2, 0, t.hz));
+            self.a.movx(3, f.hz);
+            self.a.addsub_reg(true, true, true, ZR, 2, 3, 0, 0);
+            let p = self.a.pos();
+            self.a.bcond(C::Ne, 0);
+            self.a.movx(3, f.m);
+            self.a.umulh(1, 1, 3);
+            self.a.lsr_imm64(1, 1, f.sh);
+            fast_done = Some(self.a.pos());
+            self.a.b(0);
+            let slow = self.a.pos();
+            self.a.fix(p, slow);
+        }
         assert!(self.a.ldst_uimm(3, 1, 2, 0, t.hz));
         self.a.udiv_x(3, 1, 2);
         self.a.msub(true, 1, 3, 2, 1);
@@ -1224,6 +1284,10 @@ impl<'a> Tr<'a> {
         self.a.madd(true, 1, 1, 0, ZR);
         self.a.udiv_x(1, 1, 2);
         self.a.add64(1, 3, 1);
+        if let Some(b) = fast_done {
+            let end = self.a.pos();
+            self.a.fix(b, end);
+        }
     }
 
     // ---------------------------------------------------------------- exits
@@ -3265,4 +3329,44 @@ pub fn translate(
     t.emit_stubs();
     let sites = t.sites.iter().map(|&(start, len, stub)| Site { start, len, stub }).collect();
     Some(Out { words: t.a.code, sites, links: t.links, nops: insns, end_pc: at_pc, classes, overhead, escapes: t.escapes })
+}
+
+#[cfg(test)]
+mod t4_tests {
+    use super::T4Fast;
+
+    /// `T4Fast`'s count is the divided one for every count, where it is made (240 MHz and
+    /// 120 MHz: always; 24 MHz counts at the FM-1's TIMER4)
+    #[test]
+    fn t4_fast_is_the_divided_count() {
+        const RATE: u64 = 24_000_000;
+        let divided = |d: u64, hz: u64| (d as u128 * RATE as u128 / hz as u128) as u32;
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut made = 0;
+        for hz in [240_000_000u64, 120_000_000, 48_000_000, 960_000_000, 192_000_000, 96_000_000, 24_000_001, 239_999_999, 1 << 28, 7, 3] {
+            let Some(f) = T4Fast::new(RATE, hz) else {
+                assert!(![240_000_000, 120_000_000].contains(&hz), "{hz}");
+                continue;
+            };
+            made += 1;
+            let mut ds = vec![0, 1, 9, 10, 11, hz - 1, hz, hz + 1, (1 << 40) - 1, 1 << 52, u64::MAX, u64::MAX - 1, u64::MAX / 10, u64::MAX / 10 * 10];
+            for _ in 0..300_000 {
+                let r = rnd();
+                ds.push(r >> (r % 64));
+            }
+            for &d in &ds {
+                assert_eq!(f.count(d), divided(d, hz), "hz {hz} d {d}");
+            }
+        }
+        assert!(made >= 4);
+        assert_eq!(T4Fast::new(RATE, 240_000_000), Some(T4Fast { hz: 240_000_000, m: 0xcccc_cccc_cccc_cccd, sh: 3 }));
+        assert_eq!(T4Fast::new(RATE, 0), None);
+        assert_eq!(T4Fast::new(RATE, RATE), None);
+    }
 }

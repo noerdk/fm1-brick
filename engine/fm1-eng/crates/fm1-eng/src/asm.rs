@@ -268,6 +268,10 @@ impl Asm {
     pub fn udiv(&mut self, d: R, n: R, m: R) {
         self.emit(0x1ac0_0800 | m << 16 | n << 5 | d);
     }
+    /// umulh x d, x n, x m: the high 64 bits of the 128-bit product
+    pub fn umulh(&mut self, d: R, n: R, m: R) {
+        self.emit(0x9bc0_7c00 | m << 16 | n << 5 | d);
+    }
     /// udiv x d, x n, x m
     pub fn udiv_x(&mut self, d: R, n: R, m: R) {
         self.emit(0x9ac0_0800 | m << 16 | n << 5 | d);

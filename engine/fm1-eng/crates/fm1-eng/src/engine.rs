@@ -1269,6 +1269,7 @@ fn inline_io() -> Option<&'static trans::InlineIo> {
                     addr: t.addr, block: t.block, base: t.base, last: t.last, streak: t.streak, isr_last: t.isr_last, isr_streak: t.isr_streak,
                     watch: t.watch, isr_watch: t.isr_watch, in_isr: t.in_isr, core1: t.core1, on: t.on, hz: t.hz, rate: t.rate, close: t.close,
                     isr_plain: !trans::dbg_sw(10),
+                    fast: trans::T4Fast::new(t.rate, fm1_soc::CPU_HZ),
                 })
             });
             // (M2d) GPIO port A's output word and P33's CON written in code (the offsets the
