@@ -118,13 +118,15 @@ face buttons play the scale until R2 is tapped again (back to NAVIGATE).
 | Customize buttons | the editor (below) |
 | Mode | PLAY or NAVIGATE (the slider's job on a Pro) |
 | View | the screen with the controls, the FM-1's screen alone, or the MIDI view (below) |
-| Latency | Balanced (as the port always ran), Stable (twice the buffer and the lead, for firmwares that click: Baud Girl FM-1+VA v102 is one, and Stable takes its clicks away) or Fast (about 25 ms less delay; it may click) |
+| Latency | for the firmware playing: Balanced (as the port always ran), Stable (twice the buffer and the lead, for a firmware that clicks; Baud Girl needed it before 1.2.1 held the CPU at its top clock) or Fast (about 25 ms less delay; it may click). "(this firmware)" when it has its own |
 | Sound | Brick, USB DAC, or Brick + USB DAC |
 | Back to the firmwares | saved first |
 | Quit FM-1 | saved first |
 | Close | |
 
-Latency and Sound are kept in `fm1/ui.ini` and take effect when a firmware next starts.
+Latency and Sound are kept in `fm1/ui.ini` and take effect when a firmware next starts. Latency is
+kept for each firmware (from 1.2.1): set Stable while a firmware that clicks plays, and the others keep theirs.
+A firmware without its own uses `latency` in `ui.ini` (Balanced if there is none).
 `FM1_AUDIO_SAMPLES` and `FM1_AUDIO_LEAD_MS` still override Latency. While the menu is open no
 button reaches the firmware. If MENU does not reach the port, L2 + R2 + START always works.
 
@@ -306,6 +308,7 @@ the last speed here ("1.00x", amber under 0.95x, "does not run", "not tried"), "
 | Y | everything about it |
 | X | delete: asks first, then asks about its save (Y deletes it, B keeps it) |
 | L1 / R1 | LOCAL / HUB |
+| SELECT | updates of the port: this version, the latest release, download and install, go back ([docs/updates.md](../docs/updates.md)) |
 | B | exit |
 
 **A new version keeps your presets.** When you play a firmware that has no save yet and another

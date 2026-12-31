@@ -11,6 +11,8 @@ fm1-eng = { path = "eng" }
 font8x8 = "0.3.1"
 sdl2 = "0.37"
 sha2 = "0.10"
+# (v1.2.1) the release zip of an update, unpacked by the port itself
+flate2 = "1.1"
 # (u3) the hub's card pictures: PNG and JPEG, decoded on a worker thread
 png = "0.18"
 zune-jpeg = { version = "0.5", default-features = false, features = ["std", "neon"] }

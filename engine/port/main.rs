@@ -108,6 +108,17 @@ fn ui_set(key: &str, value: &str) {
 }
 
 fn main() -> Result<(), String> {
+    run()?;
+    // (v1.2.1) an update to put in place, or the version before to go back to: FM-1.sh does it
+    // and starts FM-1 again
+    if update::restart_asked() {
+        eprintln!("FM-1 ends with status {} for FM-1.sh", update::RESTART);
+        std::process::exit(update::RESTART);
+    }
+    Ok(())
+}
+
+fn run() -> Result<(), String> {
     let dir = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
@@ -178,6 +189,13 @@ fn main() -> Result<(), String> {
         std::env::var("FM1_AUTOSTART").unwrap_or_default().split(',').filter_map(|v| v.parse::<usize>().ok()).filter(|&index| index < picker.packages.len()).collect();
     let autostarted = !autostart.is_empty();
     let mut menu = Menu::new(&dir, autostarted);
+    // (v1.2.1) what FM-1.sh did at this start, and GitHub asked if it was not today
+    if let Some(note) = picker.upd.note.take() {
+        menu.notice = note;
+    }
+    if !autostarted {
+        picker.upd.auto();
+    }
     let auto_delay = Duration::from_millis(std::env::var("FM1_AUTOSTART_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0));
     picker.start_preboots();
     let mut picker_start = Instant::now();
@@ -337,6 +355,8 @@ struct Picker<'a> {
     /// how each firmware ran on this device (`fm1.runs`, next to `fm1.last`)
     runs: Runs,
     hub: hub::Hub,
+    /// (v1.2.1) the port's own updates
+    upd: update::Updater,
     /// the hub's list as `locals` were last matched against it
     hub_seen: u64,
     audio: &'a sdl2::AudioSubsystem,
@@ -378,6 +398,7 @@ impl<'a> Picker<'a> {
             last: dir.join("fm1.last"),
             runs: Runs::load(dir.join("fm1.runs")),
             hub: hub::Hub::new(dir.join("hub")),
+            upd: update::Updater::new(dir),
             hub_seen: 0,
             audio,
             padin: PadIn::default(),
@@ -672,7 +693,7 @@ impl<'a> Picker<'a> {
             }
         };
         // (p5) this firmware's button layout: fm1/saves/<sha>.controls
-        let profile = ProfileFile { path: Some(self.saves.join(format!("{}.controls", self.locals[index].sha))), firmware: self.locals[index].name.clone() };
+        let profile = ProfileFile { path: Some(self.saves.join(format!("{}.controls", self.locals[index].sha))), firmware: self.locals[index].name.clone(), sha: self.locals[index].sha.clone() };
         let result = run_live(&session.shared, &session.cmd_tx, self.audio, canvas, events, &mut self.padin, profile);
         // (u3) the screen as the user left it: the picture on this firmware's card
         if let Ok(lcd) = session.shared.lcd.lock() {
@@ -1807,6 +1828,8 @@ enum View {
     Coach,
     /// (u2) A on a firmware that still boots behind the picker: it starts once it is ready
     Waiting { index: usize, since: Instant },
+    /// (v1.2.1) SELECT: this version, the latest release, updating and going back
+    Update,
 }
 
 /// What the picker's loop is to do after a button.
@@ -1862,6 +1885,8 @@ struct Menu {
     slide: (f32, Instant),
     flip: Instant,
     zoom: Option<(usize, Instant)>,
+    /// (v1.2.1) the newer release last seen (to redraw when it changes)
+    upd_seen: Option<String>,
 }
 
 impl Menu {
@@ -1885,6 +1910,7 @@ impl Menu {
             slide: (0.0, long_ago),
             flip: long_ago,
             zoom: None,
+            upd_seen: None,
         }
     }
 
@@ -1970,6 +1996,20 @@ impl Menu {
                 }
                 Err(error) => self.notice = error,
             }
+            self.dirty = true;
+        }
+        // (v1.2.1) a newer release found, a download's progress
+        let available = picker.upd.available();
+        if available != self.upd_seen {
+            if let Some(v) = &available {
+                if self.notice.is_empty() {
+                    self.notice = format!("FM-1 v{v} is out: SELECT shows it.");
+                }
+            }
+            self.upd_seen = available;
+            self.dirty = true;
+        }
+        if matches!(self.view, View::Update) {
             self.dirty = true;
         }
         self.regroup(picker, false);
@@ -2064,6 +2104,41 @@ impl Menu {
                     self.view = View::List;
                 }
             }
+            View::Update => {
+                let upd = &picker.upd;
+                let v = upd.view();
+                let said = match pad {
+                    Pad::A => match &v.phase {
+                        update::Phase::Ready(_) => upd.install().map(|_| String::new()),
+                        update::Phase::Checking => Ok(String::new()),
+                        update::Phase::Downloading(..) => Ok(String::new()),
+                        _ if upd.available().is_some() => upd.download().map(|_| String::new()),
+                        _ => upd.check().map(|_| String::new()),
+                    },
+                    Pad::Y if v.previous.is_some() => upd.go_back().map(|_| String::new()),
+                    Pad::X => {
+                        update::Updater::set_daily(!v.daily);
+                        Ok(if v.daily { "No more daily checks: A checks when you ask.".into() } else { "GitHub is asked once a day while the picker is shown.".into() })
+                    }
+                    Pad::B | Pad::Select => {
+                        if matches!(v.phase, update::Phase::Downloading(..)) {
+                            upd.cancel();
+                            Ok("Download cancelled.".into())
+                        } else {
+                            self.view = View::List;
+                            Ok(String::new())
+                        }
+                    }
+                    _ => Ok(String::new()),
+                };
+                match said {
+                    Ok(text) if text.is_empty() => {}
+                    Ok(text) | Err(text) => self.notice = text,
+                }
+                if update::restart_asked() {
+                    return Act::Quit;
+                }
+            }
             View::Delete => match pad {
                 Pad::A => {
                     let Some(index) = self.chosen() else { return Act::None };
@@ -2141,6 +2216,11 @@ impl Menu {
 
     fn list_input(&mut self, pad: Pad, picker: &mut Picker) -> Act {
         match pad {
+            Pad::Select => {
+                self.notice.clear();
+                self.open(View::Update);
+                return Act::None;
+            }
             Pad::L1 | Pad::R1 => {
                 let to = if pad == Pad::R1 { Tab::Hub } else { Tab::Local };
                 if to != self.tab {
@@ -2944,7 +3024,7 @@ impl<'r> Gallery<'r> {
         let downloading = hub.download.is_some();
         let w = screen_w() as i32;
         // the header and footer (and HUB's fixed lines): change with the tab and states
-        let sig = hash_of(&[&(menu.tab as u8), &menu.groups.is_empty(), &booting, &picker.packages.len(), &hub.busy, &hub.offline, &hub.age.map(|a| a / 3600), &menu.sort, &menu.rows.len(), &downloading, &(hub.offline && menu.notice.is_empty()).then(|| hub.status.clone())]);
+        let sig = hash_of(&[&(menu.tab as u8), &menu.groups.is_empty(), &booting, &picker.packages.len(), &hub.busy, &hub.offline, &hub.age.map(|a| a / 3600), &menu.sort, &menu.rows.len(), &downloading, &(hub.offline && menu.notice.is_empty()).then(|| hub.status.clone()), &menu.upd_seen]);
         if !self.chrome.as_ref().is_some_and(|c| c.sig == sig) {
             let t0 = diag::thread_cpu_ns();
             let mut s = Surf::clear_new(screen_w() as usize, screen_h() as usize);
@@ -2977,7 +3057,15 @@ impl<'r> Gallery<'r> {
                     if booting > 0 {
                         text += &format!(" \u{b7} {booting} booting");
                     }
-                    right(&mut s, 30, gfx::S20, gfx::DIM, &text);
+                    // (v1.2.1) a newer release of the port
+                    if let Some(v) = &menu.upd_seen {
+                        let up = format!("Update: v{v}");
+                        right(&mut s, 30, gfx::S20, gfx::AMBER, &up);
+                        let used = gfx::tw(gfx::S20, &up) + 20;
+                        s.txt(w - 28 - used - gfx::tw(gfx::S20, &text), 30, gfx::S20, gfx::DIM, &text);
+                    } else {
+                        right(&mut s, 30, gfx::S20, gfx::DIM, &text);
+                    }
                     if menu.groups.is_empty() {
                         // no firmware yet: one card that says where they come from
                         let (cw, ch) = (CARD_W as i32 + 120, 220);
@@ -2990,7 +3078,7 @@ impl<'r> Gallery<'r> {
                             s.txt(x0 + 28, y0 + 86 + 28 * i as i32, gfx::S20, gfx::DIM, line);
                         }
                     }
-                    hints(&mut s, by_dev(708, 664), &[(Hint::Face(FACE_A), "Play"), (Hint::Pad, "Browse"), (Hint::Face(FACE_Y), "Info"), (Hint::Face(FACE_X), "Delete"), (Hint::Key("R1"), "Hub"), (Hint::Face(FACE_B), "Exit")]);
+                    hints(&mut s, by_dev(708, 664), &[(Hint::Face(FACE_A), "Play"), (Hint::Pad, "Browse"), (Hint::Face(FACE_Y), "Info"), (Hint::Face(FACE_X), "Delete"), (Hint::Key("R1"), "Hub"), (Hint::Key("SELECT"), "Updates"), (Hint::Face(FACE_B), "Exit")]);
                 }
                 Tab::Hub => {
                     let (text, c) = if hub.busy {
@@ -3225,6 +3313,59 @@ impl<'r> Gallery<'r> {
                 colour = accent(Some(e), &a);
                 art = Some(a);
                 pic = hub_pic(picker, e);
+                keys.push((Hint::Face(FACE_B), "Back"));
+            }
+            View::Update => {
+                let v = picker.upd.view();
+                let ago = |t: u64| match now_unix().saturating_sub(t) {
+                    0..=3599 => "under an hour ago".to_string(),
+                    s @ 3600..=172_799 => format!("{} h ago", s / 3600),
+                    s => format!("{} days ago", s / 86_400),
+                };
+                let newer = v.latest.as_ref().filter(|r| update::newer(&r.version, update::VERSION));
+                let mut p = vec![("here", format!("version {}", update::VERSION))];
+                p.push(("latest", match (&v.latest, &v.phase) {
+                    (_, update::Phase::Checking) => "asking GitHub...".into(),
+                    (Some(r), _) => format!("{} of {}{}", r.version, r.date, if newer.is_some() { "" } else { ": this is the latest" }),
+                    (None, _) => "not asked yet".into(),
+                }));
+                p.push(("asked", match (v.checked, v.daily) {
+                    (0, true) => "once a day while the picker is shown (X: only when asked)".into(),
+                    (0, false) => "only when asked (X: once a day)".into(),
+                    (t, true) => format!("{}; once a day (X: only when asked)", ago(t)),
+                    (t, false) => format!("{}; only when asked (X: once a day)", ago(t)),
+                }));
+                if let Some(r) = newer {
+                    let notes: Vec<String> = r.notes.iter().take(6).cloned().collect();
+                    if !notes.is_empty() {
+                        p.push(("new", notes.join(" \u{b7} ")));
+                    }
+                }
+                match &v.phase {
+                    update::Phase::Downloading(got, all) => p.push(("!", format!("Downloading: {} of {} KB. B cancels.", got / 1024, all.div_ceil(1024)))),
+                    update::Phase::Ready(ver) => p.push(("!", format!("{ver} is downloaded and checked. A starts FM-1 again with it.", ))),
+                    update::Phase::Failed(error) => p.push(("!", error.clone())),
+                    _ => {}
+                }
+                if let Err(why) = &v.can {
+                    p.push(("!", why.clone()));
+                }
+                if let Some(prev) = &v.previous {
+                    p.push(("before", format!("version {prev}, kept: Y goes back to it")));
+                }
+                p.push(("kept", "Your firmwares, saves and settings are not touched. The version before is kept for going back.".into()));
+                title = "FM-1 updates".into();
+                rows = pairs(&p);
+                keys.push((Hint::Face(FACE_A), match &v.phase {
+                    update::Phase::Ready(_) => "Install now",
+                    update::Phase::Checking | update::Phase::Downloading(..) => "...",
+                    _ if newer.is_some() => "Download",
+                    _ => "Check now",
+                }));
+                if v.previous.is_some() {
+                    keys.push((Hint::Face(FACE_Y), "Go back"));
+                }
+                keys.push((Hint::Face(FACE_X), "Daily check"));
                 keys.push((Hint::Face(FACE_B), "Back"));
             }
             View::Delete => {
@@ -3493,7 +3634,7 @@ impl<'r> Gallery<'r> {
                 // a sheet that slides up over the card
                 let y = screen_h() as f32 - (ph as f32 + 100.0) * ease(t);
                 Rect::new(cx - pw as i32 / 2, y as i32, pw, ph)
-            } else if matches!(menu.view, View::Coach) {
+            } else if matches!(menu.view, View::Coach | View::Update) {
                 Rect::new(cx - pw as i32 / 2, cy - ph as i32 / 2 + 20, pw, ph)
             } else {
                 // the card flips (its half), then the panel opens (the other half)
@@ -3898,9 +4039,27 @@ impl Latency {
         }
     }
 
-    fn load() -> Latency {
-        let v = ui_get("latency").unwrap_or_default().to_lowercase();
-        Latency::ALL.into_iter().find(|l| l.name().to_lowercase() == v).unwrap_or(Latency::Balanced)
+    fn parse(v: &str) -> Option<Latency> {
+        Latency::ALL.into_iter().find(|l| l.name().eq_ignore_ascii_case(v.trim()))
+    }
+
+    /// (v1.2.1) ui.ini's key for one firmware's own latency: `latency.<its sha256's first 16>`
+    fn key(sha: &str) -> String {
+        format!("latency.{}", sha.get(..16).unwrap_or(sha))
+    }
+
+    /// The latency a firmware starts with: its own (set in the port menu while it plays), else
+    /// ui.ini's `latency` for all of them, else Balanced. And whether it is its own.
+    fn load_for(sha: &str) -> (Latency, bool) {
+        if let Some(own) = (!sha.is_empty()).then(|| ui_get(&Latency::key(sha))).flatten().and_then(|v| Latency::parse(&v)) {
+            return (own, true);
+        }
+        (ui_get("latency").and_then(|v| Latency::parse(&v)).unwrap_or(Latency::Balanced), false)
+    }
+
+    /// The port menu's choice: for this firmware only (for all of them without a firmware).
+    fn set_for(sha: &str, l: Latency) {
+        ui_set(&if sha.is_empty() { "latency".into() } else { Latency::key(sha) }, &l.name().to_lowercase());
     }
 
     fn next(self) -> Latency {
@@ -4825,6 +4984,8 @@ impl Profile {
 struct ProfileFile {
     path: Option<PathBuf>,
     firmware: String,
+    /// (v1.2.1) the package's sha256 (hex; empty for the demo): its own settings in ui.ini
+    sha: String,
 }
 
 impl ProfileFile {
@@ -5573,9 +5734,11 @@ impl Controls {
                     2 => self.set_mode(!self.navigate, "the port menu"),
                     3 => self.set_view(self.view().next()),
                     4 => {
-                        let next = Latency::load().next();
-                        ui_set("latency", &next.name().to_lowercase());
-                        eprintln!("Controls: latency {} from the next start of a firmware", next.name());
+                        // (v1.2.1) for this firmware only: one that clicks gets Stable, the
+                        // others keep theirs
+                        let next = Latency::load_for(&self.file.sha).0.next();
+                        Latency::set_for(&self.file.sha, next);
+                        eprintln!("Controls: latency {} for {} from its next start", next.name(), self.file.firmware);
                     }
                     5 => {
                         let next = Output::load().next();
@@ -6380,8 +6543,9 @@ impl Controls {
                     format!("Mode: {}", if self.navigate { "NAVIGATE (A enter, B back)" } else { "PLAY (face buttons play notes)" }),
                     format!("View: {}", self.view().name()),
                     {
-                        let (now, set) = (Latency::from(LATENCY.load(Ordering::Relaxed)), Latency::load());
-                        if now == set { format!("Latency: {}", set.name()) } else { format!("Latency: {} (from the next start)", set.name()) }
+                        let (now, (set, own)) = (Latency::from(LATENCY.load(Ordering::Relaxed)), Latency::load_for(&self.file.sha));
+                        let whose = if own { " (this firmware)" } else { "" };
+                        if now == set { format!("Latency: {}{whose}", set.name()) } else { format!("Latency: {}{whose} (from the next start)", set.name()) }
                     },
                     {
                         let (now, set) = (Output::from(OUTPUT.load(Ordering::Relaxed)), Output::load());
@@ -6418,7 +6582,7 @@ impl Controls {
                 }
                 let mut notes = vec![
                     "up/down choose, A take it, B or MENU close".to_string(),
-                    "Latency: Stable if you hear clicks, Fast for less delay. Sound: a USB-C DAC or headphones, plugged in first.".into(),
+                    "Latency (this firmware's own): Stable if it clicks, Fast for less delay. Sound: a USB-C DAC or headphones, plugged in first.".into(),
                     "F1 goes back to the firmwares at any time (the save is written first).".into(),
                     "If MENU does nothing on your device: hold L2 and R2 and press START.".into(),
                     if slider { "The slider sets PLAY or NAVIGATE; this row changes it until it moves.".into() } else { "Mode: NAVIGATE turns the face buttons into the firmware's menu keys.".into() },
@@ -6562,7 +6726,7 @@ fn lcd_rect(zoom: bool) -> Rect {
 /// Run with a scratch folder as the data folder (it reads that folder's ui.ini).
 fn render_demo(out: &Path) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let file = ProfileFile { path: None, firmware: "demo-synth-1.0".into() };
+    let file = ProfileFile { path: None, firmware: "demo-synth-1.0".into(), sha: String::new() };
     let shot = |name: &str, ctl: &Controls, lcd: bool| -> Result<(), String> {
         let mut s = Surf::new(screen_w() as usize, screen_h() as usize);
         match ctl.screen {
@@ -6704,10 +6868,11 @@ fn run_live(
     // 512 is ~12 ms less latency)
     // (u4) the port menu's latency (fm1/ui.ini `latency`), read as each firmware starts:
     // FM1_AUDIO_SAMPLES and FM1_AUDIO_LEAD_MS still win
-    let latency = Latency::load();
+    // (v1.2.1) this firmware's own, else the one for all
+    let (latency, own) = Latency::load_for(&profile.sha);
     LATENCY.store(latency as u8, Ordering::Relaxed);
     let frames = std::env::var("FM1_AUDIO_SAMPLES").ok().and_then(|v| v.parse::<u16>().ok()).filter(|&n| (64..=8192).contains(&n)).unwrap_or(latency.frames());
-    eprintln!("Latency: {} (device {} frames, lead {}-{} ms unless FM1_AUDIO_LEAD_MS says)", latency.name(), frames, latency.lead_ms().0, latency.lead_ms().1);
+    eprintln!("Latency: {} ({}; device {} frames, lead {}-{} ms unless FM1_AUDIO_LEAD_MS says)", latency.name(), if own { "this firmware's own" } else { "for all firmwares" }, frames, latency.lead_ms().0, latency.lead_ms().1);
     // (u4) where the sound goes: the Brick's output (the default device, or the first that is
     // not the DAC when a DAC took the default), the DAC, or both
     let output = Output::load();
@@ -8817,7 +8982,7 @@ mod hub {
         }
     }
 
-    fn get(url: &str, out: &Path, headers: &[&str], progress: &mut dyn FnMut(u64) -> bool) -> Result<u16, String> {
+    pub fn get(url: &str, out: &Path, headers: &[&str], progress: &mut dyn FnMut(u64) -> bool) -> Result<u16, String> {
         match fetch(url, out, headers, progress) {
             Ok((code, _)) => Ok(code),
             Err(Fail::Cancelled) => Err("cancelled.".into()),
@@ -11100,5 +11265,620 @@ mod pics {
     fn today(path: &Path) -> bool {
         let day = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
         fs::metadata(path).ok().and_then(|m| m.modified().ok()).is_some_and(|t| day(t) == day(std::time::SystemTime::now()))
+    }
+}
+
+/// (v1.2.1) Updates of the port itself, over the air: its GitHub releases. The picker's SELECT
+/// shows what is here and what the latest release is; at most once a day (ui.ini `updates =
+/// daily`, the default; `off`: only when asked) the picker asks GitHub's API for the latest
+/// release. A newer one is downloaded on A: its SHA256SUMS first, then the zip, kept only if its
+/// size is the release's, its sha256 the one in SHA256SUMS (and in GitHub's own digest, where the
+/// API gives one) and its fm1-brick says the release's version. Its files are unpacked into
+/// fm1/update/staged/: only the launcher and the plain files of fm1/ (never the firmware
+/// folder, saves, the hub's files or the settings). Then FM-1 ends with status `RESTART` and
+/// FM-1.sh puts the files in place, keeps the ones they replace in fm1/update/previous/ and
+/// starts FM-1 again. A new version that ends with an error in its first 15 s is put back by
+/// FM-1.sh at once; Y in the panel goes back by hand. FM1_HUB_NET=0: no network use at all;
+/// FM1_UPDATE_URL: another address for the release's JSON (testing; file:// addresses allowed
+/// then, for its assets too).
+mod update {
+    use super::{hub, hub::Json, now_unix, ui_get, ui_set};
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs,
+        io::Read,
+        path::{Path, PathBuf},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        },
+        thread,
+        time::Duration,
+    };
+
+    macro_rules! version {
+        () => {
+            "1.2.1"
+        };
+    }
+    /// This port's version (the release's tag without its v).
+    pub const VERSION: &str = version!();
+    /// One string in the binary: tools/package-release.sh checks that a binary says the version
+    /// it is packaged as, and a downloaded update's fm1-brick has to say the release's.
+    pub const MARK: &str = concat!("fm1-brick-version=", version!());
+    const LATEST: &str = "https://api.github.com/repos/noerdk/fm1-brick/releases/latest";
+    const DOWNLOADS: &str = "https://github.com/noerdk/fm1-brick/releases/download/";
+    /// FM-1's exit status for "put the update in place (or go back) and start me again"
+    pub const RESTART: i32 = 42;
+    const DAY: u64 = 24 * 3600;
+    /// a new version that has run this long is kept (FM-1.sh puts the one before back if it ends
+    /// with an error sooner)
+    const TRIAL_SECS: u64 = 15;
+
+    static RESTART_ASKED: AtomicBool = AtomicBool::new(false);
+
+    /// FM-1 was asked to end for an update, or to go back.
+    pub fn restart_asked() -> bool {
+        RESTART_ASKED.load(Ordering::Relaxed)
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Asset {
+        pub name: String,
+        pub url: String,
+        pub size: u64,
+        /// GitHub's own "sha256:<hex>", where the API gives it
+        pub digest: Option<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Release {
+        pub version: String,
+        /// its day (YYYY-MM-DD)
+        pub date: String,
+        /// its notes, the Markdown left out, a line each
+        pub notes: Vec<String>,
+        pub zip: Asset,
+        pub sums: Asset,
+    }
+
+    /// "1.2.10" as numbers; None for anything but up to four dot-separated numbers.
+    fn numbers(v: &str) -> Option<Vec<u32>> {
+        let parts: Option<Vec<u32>> = v.trim().trim_start_matches('v').split('.').map(|p| p.parse().ok()).collect();
+        parts.filter(|p| !p.is_empty() && p.len() <= 4)
+    }
+
+    /// `a` is a later version than `b`.
+    pub fn newer(a: &str, b: &str) -> bool {
+        match (numbers(a), numbers(b)) {
+            (Some(mut a), Some(mut b)) => {
+                let n = a.len().max(b.len());
+                a.resize(n, 0);
+                b.resize(n, 0);
+                a > b
+            }
+            _ => false,
+        }
+    }
+
+    /// GitHub's answer about a release, as far as an update needs it. `url_ok`: whether an
+    /// asset's address may be downloaded from.
+    pub fn parse_release(text: &str, url_ok: &dyn Fn(&str) -> bool) -> Result<Release, String> {
+        let json = Json::parse(text)?;
+        let s = |k: &str| json.get(k).and_then(Json::str).unwrap_or("").to_string();
+        let tag = s("tag_name");
+        let version = tag.trim_start_matches('v').to_string();
+        if numbers(&version).is_none() {
+            return Err(format!("the latest release's tag ({tag}) is not a version"));
+        }
+        let assets = json.get("assets").and_then(Json::arr).ok_or("the release lists no files")?;
+        let find = |name: &str| -> Result<Asset, String> {
+            let a = assets.iter().find(|a| a.get("name").and_then(Json::str) == Some(name)).ok_or(format!("the release has no {name}"))?;
+            let url = a.get("browser_download_url").and_then(Json::str).unwrap_or("").to_string();
+            if !url_ok(&url) {
+                return Err(format!("{name} is not at the port's own releases ({url})"));
+            }
+            let digest = a.get("digest").and_then(Json::str).map(str::to_lowercase);
+            Ok(Asset { name: name.into(), url, size: a.get("size").and_then(Json::num).unwrap_or(0.0) as u64, digest })
+        };
+        let zip = find(&format!("FM-1-Brick-v{version}.zip"))?;
+        let sums = find("SHA256SUMS")?;
+        let notes = s("body")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .map(|l| l.trim().trim_start_matches(['-', '*', '>']).trim().replace("**", "").replace('`', ""))
+            .filter(|l| !l.is_empty() && !l.contains("Generated with"))
+            .collect();
+        Ok(Release { version, date: s("published_at").chars().take(10).collect(), notes, zip, sums })
+    }
+
+    /// The sha256 SHA256SUMS gives for `name` (lower case hex).
+    pub fn sum_for(sums: &str, name: &str) -> Option<String> {
+        sums.lines().find_map(|l| {
+            let (hex, file) = l.split_once(char::is_whitespace)?;
+            let file = file.trim().trim_start_matches('*');
+            (file == name && hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hex.to_lowercase())
+        })
+    }
+
+    /// Where an entry of the release zip goes (a path under ports/), if it is one an update
+    /// puts in place: the launcher, and plain files of fm1/ that are not the user's (settings,
+    /// the last choice, run records, logs). Folders (the firmware folder's note) are left alone.
+    pub fn target(entry: &str) -> Option<String> {
+        let plain = |n: &str| !n.is_empty() && !n.starts_with('.') && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        if entry == "ports/FM-1.sh" {
+            return Some("FM-1.sh".into());
+        }
+        let name = entry.strip_prefix("ports/fm1/")?;
+        let user = name.ends_with(".ini") || name.starts_with("fm1.") || name.contains(".log");
+        (plain(name) && !user).then(|| format!("fm1/{name}"))
+    }
+
+    fn u16le(b: &[u8], at: usize) -> Option<usize> {
+        Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize)
+    }
+    fn u32le(b: &[u8], at: usize) -> Option<usize> {
+        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
+    }
+
+    /// The files of a zip (stored or deflated entries; the zip's sha256 is checked before this,
+    /// so CRCs are not): (name, contents).
+    pub fn unzip(b: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+        const MOST: usize = 64 << 20;
+        let bad = |what: &str| format!("the zip cannot be read ({what})");
+        // the end of the central directory: its signature, within the last 64 KB + 22 bytes
+        let from = b.len().saturating_sub(65_557);
+        let end = (from..b.len().saturating_sub(21)).rev().find(|&i| b[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]).ok_or_else(|| bad("no end record"))?;
+        let count = u16le(b, end + 10).ok_or_else(|| bad("end record"))?;
+        let mut at = u32le(b, end + 16).ok_or_else(|| bad("end record"))?;
+        let mut out = Vec::new();
+        let mut total = 0usize;
+        for _ in 0..count {
+            if b.get(at..at + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
+                return Err(bad("directory"));
+            }
+            let field = |o: usize| u16le(b, at + o).ok_or_else(|| bad("directory"));
+            let (method, nlen, xlen, clen) = (field(10)?, field(28)?, field(30)?, field(32)?);
+            let (csize, usize_, local) = (u32le(b, at + 20).ok_or_else(|| bad("directory"))?, u32le(b, at + 24).ok_or_else(|| bad("directory"))?, u32le(b, at + 42).ok_or_else(|| bad("directory"))?);
+            let name = String::from_utf8_lossy(b.get(at + 46..at + 46 + nlen).ok_or_else(|| bad("name"))?).to_string();
+            at += 46 + nlen + xlen + clen;
+            if name.ends_with('/') {
+                continue;
+            }
+            if b.get(local..local + 4) != Some(&[0x50, 0x4b, 0x03, 0x04]) {
+                return Err(bad("entry"));
+            }
+            let data = local + 30 + u16le(b, local + 26).ok_or_else(|| bad("entry"))? + u16le(b, local + 28).ok_or_else(|| bad("entry"))?;
+            let raw = b.get(data..data + csize).ok_or_else(|| bad("entry's data"))?;
+            total += usize_;
+            if total > MOST {
+                return Err(bad("too large"));
+            }
+            let body = match method {
+                0 => raw.to_vec(),
+                8 => {
+                    let mut v = Vec::with_capacity(usize_);
+                    flate2::read::DeflateDecoder::new(raw).take(usize_ as u64 + 1).read_to_end(&mut v).map_err(|e| bad(&e.to_string()))?;
+                    v
+                }
+                m => return Err(bad(&format!("method {m}"))),
+            };
+            if body.len() != usize_ {
+                return Err(bad(&format!("{name}: its size")));
+            }
+            out.push((name, body));
+        }
+        Ok(out)
+    }
+
+    /// The files of an update zip that go in place (`target`), checked: the launcher and an
+    /// fm1-brick that says `version` are among them.
+    pub fn files_of(zip: &[u8], version: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let files: Vec<(String, Vec<u8>)> = unzip(zip)?.into_iter().filter_map(|(name, body)| target(&name).map(|t| (t, body))).collect();
+        let bin = files.iter().find(|f| f.0 == "fm1/fm1-brick").ok_or("the zip has no fm1-brick")?;
+        let mark = format!("fm1-brick-version={version}");
+        if !bin.1.windows(mark.len()).any(|w| w == mark.as_bytes()) {
+            return Err(format!("its fm1-brick is not version {version}"));
+        }
+        if !files.iter().any(|f| f.0 == "FM-1.sh") {
+            return Err("the zip has no FM-1.sh".into());
+        }
+        Ok(files)
+    }
+
+    #[derive(Clone, Default, PartialEq)]
+    pub enum Phase {
+        #[default]
+        Idle,
+        Checking,
+        /// bytes so far, bytes in all
+        Downloading(u64, u64),
+        /// unpacked, put in place at the next start
+        Ready(String),
+        Failed(String),
+    }
+
+    #[derive(Default)]
+    struct State {
+        phase: Phase,
+        latest: Option<Release>,
+        /// when GitHub was last asked (seconds since 1970; 0: never)
+        checked: u64,
+        cancel: bool,
+    }
+
+    /// What the panel shows.
+    pub struct View {
+        pub phase: Phase,
+        pub latest: Option<Release>,
+        pub checked: u64,
+        /// the version kept to go back to
+        pub previous: Option<String>,
+        pub daily: bool,
+        /// FM-1.sh can put an update in place (FM1_UPDATER), and the network may be used
+        pub can: Result<(), String>,
+    }
+
+    pub struct Updater {
+        /// fm1/update/, and the ports folder (fm1/'s parent) the files go into
+        dir: PathBuf,
+        state: Arc<Mutex<State>>,
+        net: bool,
+        shell: bool,
+        url: String,
+        /// what FM-1.sh did at this start (an update put in place, gone back), said once
+        pub note: Option<String>,
+    }
+
+    impl Updater {
+        pub fn new(fm1: &Path) -> Updater {
+            let dir = fm1.join("update");
+            let url = std::env::var("FM1_UPDATE_URL").unwrap_or_else(|_| LATEST.into());
+            let mut u = Updater {
+                dir,
+                state: Arc::default(),
+                net: std::env::var("FM1_HUB_NET").map_or(true, |v| v != "0"),
+                shell: std::env::var_os("FM1_UPDATER").is_some(),
+                url,
+                note: None,
+            };
+            eprintln!("Update: this is {MARK}");
+            // what FM-1.sh did before this start
+            if let Ok(text) = fs::read_to_string(u.dir.join("result")) {
+                let _ = fs::remove_file(u.dir.join("result"));
+                let w: Vec<&str> = text.split_whitespace().collect();
+                u.note = Some(match w.as_slice() {
+                    ["updated", old, new, ..] => format!("Updated from {old} to {new}. SELECT: what is new, and going back."),
+                    ["back", from, to, ..] => format!("Back on {to} (from {from})."),
+                    ["failed", from, to, status, ..] => format!("{from} ended at once (status {status}): back on {to}."),
+                    ["error", new, ..] => format!("{new} could not be put in place: nothing was changed (fm1.log.1 says more)."),
+                    _ => text.trim().to_string(),
+                });
+                eprintln!("Update: {}", u.note.as_deref().unwrap_or(""));
+            }
+            // an update downloaded before and not put in place yet
+            let staged = u.dir.join("staged");
+            match fs::read_to_string(staged.join(".version")) {
+                Ok(v) if staged.join(".ready").is_file() && newer(v.trim(), VERSION) => u.state.lock().expect("update").phase = Phase::Ready(v.trim().into()),
+                _ => {
+                    let _ = fs::remove_dir_all(&staged);
+                }
+            }
+            let _ = fs::remove_dir_all(u.dir.join("staged.part"));
+            let _ = fs::remove_file(u.dir.join("download.zip.part"));
+            {
+                let mut s = u.state.lock().expect("update");
+                s.checked = fs::read_to_string(u.dir.join("checked")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+                s.latest = fs::read_to_string(u.dir.join("latest.json")).ok().and_then(|t| parse_release(&t, &|url| u.url_ok(url)).ok());
+            }
+            // (a new version on trial: kept once it has run a while)
+            if u.dir.join("trial").is_file() {
+                let trial = u.dir.join("trial");
+                let _ = thread::Builder::new().name("fm1-trial".into()).spawn(move || {
+                    thread::sleep(Duration::from_secs(TRIAL_SECS));
+                    if fs::remove_file(&trial).is_ok() {
+                        eprintln!("Update: {VERSION} has run {TRIAL_SECS} s: kept");
+                    }
+                });
+            }
+            u
+        }
+
+        fn url_ok(&self, url: &str) -> bool {
+            url.starts_with(DOWNLOADS) || (self.url.starts_with("file://") && url.starts_with("file://"))
+        }
+
+        pub fn daily() -> bool {
+            ui_get("updates").is_none_or(|v| v.to_lowercase() != "off")
+        }
+
+        pub fn set_daily(on: bool) {
+            ui_set("updates", if on { "daily" } else { "off" });
+        }
+
+        fn can(&self) -> Result<(), String> {
+            if !self.net {
+                Err("Network use is off (FM1_HUB_NET=0).".into())
+            } else if !self.shell {
+                Err("This FM-1.sh cannot put updates in place: install the release's zip by hand once.".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        pub fn view(&self) -> View {
+            let s = self.state.lock().expect("update");
+            let previous = fs::read_to_string(self.dir.join("previous").join(".version")).ok().map(|v| v.trim().to_string()).filter(|_| self.dir.join("previous").join(".files").is_file());
+            View { phase: s.phase.clone(), latest: s.latest.clone(), checked: s.checked, previous, daily: Updater::daily(), can: self.can() }
+        }
+
+        /// A newer release than this one is known.
+        pub fn available(&self) -> Option<String> {
+            let s = self.state.lock().expect("update");
+            s.latest.as_ref().filter(|r| newer(&r.version, VERSION)).map(|r| r.version.clone())
+        }
+
+        /// The picker is shown: ask GitHub if it was not asked today (and `updates` is not off).
+        pub fn auto(&self) {
+            let due = now_unix().saturating_sub(self.state.lock().expect("update").checked) >= DAY;
+            if due && Updater::daily() && self.net {
+                let _ = self.check();
+            }
+        }
+
+        /// Ask GitHub for the latest release (on a thread of its own).
+        pub fn check(&self) -> Result<(), String> {
+            if !self.net {
+                return Err("Network use is off (FM1_HUB_NET=0).".into());
+            }
+            let mut s = self.state.lock().expect("update");
+            if matches!(s.phase, Phase::Checking | Phase::Downloading(..)) {
+                return Err("Busy: a moment.".into());
+            }
+            s.phase = Phase::Checking;
+            drop(s);
+            let (dir, state, url, file_ok) = (self.dir.clone(), self.state.clone(), self.url.clone(), self.url.starts_with("file://"));
+            let _ = thread::Builder::new().name("fm1-update".into()).spawn(move || {
+                let _ = fs::create_dir_all(&dir);
+                let part = dir.join("latest.json.part");
+                let headers = ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28"];
+                let got = hub::get(&url, &part, &headers, &mut |_| true).and_then(|code| {
+                    if code != 200 && !(code == 0 && url.starts_with("file://")) {
+                        return Err(format!("GitHub answered {code}."));
+                    }
+                    let text = fs::read_to_string(&part).map_err(|e| e.to_string())?;
+                    let ok = |u: &str| u.starts_with(DOWNLOADS) || (file_ok && u.starts_with("file://"));
+                    let release = parse_release(&text, &ok)?;
+                    fs::rename(&part, dir.join("latest.json")).map_err(|e| e.to_string())?;
+                    Ok(release)
+                });
+                let _ = fs::remove_file(&part);
+                let now = now_unix();
+                let _ = fs::write(dir.join("checked"), now.to_string());
+                let mut s = state.lock().expect("update");
+                s.checked = now;
+                match got {
+                    Ok(release) => {
+                        eprintln!("Update: the latest release is {} of {} (this is {VERSION})", release.version, release.date);
+                        s.latest = Some(release);
+                        s.phase = Phase::Idle;
+                    }
+                    Err(error) => {
+                        eprintln!("Update: could not ask GitHub: {error}");
+                        s.phase = Phase::Failed(format!("Could not ask GitHub: {error}"));
+                    }
+                }
+            });
+            Ok(())
+        }
+
+        /// Download the latest release, check it and unpack it for FM-1.sh.
+        pub fn download(&self) -> Result<(), String> {
+            self.can()?;
+            let mut s = self.state.lock().expect("update");
+            let Some(release) = s.latest.clone().filter(|r| newer(&r.version, VERSION)) else { return Err("No newer version is known.".into()) };
+            if matches!(s.phase, Phase::Checking | Phase::Downloading(..)) {
+                return Err("Busy: a moment.".into());
+            }
+            (s.phase, s.cancel) = (Phase::Downloading(0, release.zip.size), false);
+            drop(s);
+            let (dir, state) = (self.dir.clone(), self.state.clone());
+            let _ = thread::Builder::new().name("fm1-update".into()).spawn(move || {
+                let result = fetch_and_stage(&dir, &release, &state);
+                let mut s = state.lock().expect("update");
+                s.phase = match result {
+                    Ok(()) => {
+                        eprintln!("Update: {} downloaded, checked and unpacked: put in place at the next start", release.version);
+                        Phase::Ready(release.version.clone())
+                    }
+                    Err(error) => {
+                        eprintln!("Update: {} not downloaded: {error}", release.version);
+                        Phase::Failed(format!("Not downloaded: {error}. Nothing was changed."))
+                    }
+                };
+            });
+            Ok(())
+        }
+
+        pub fn cancel(&self) {
+            self.state.lock().expect("update").cancel = true;
+        }
+
+        /// End FM-1 so that FM-1.sh puts the update in place.
+        pub fn install(&self) -> Result<(), String> {
+            self.can()?;
+            if !matches!(self.state.lock().expect("update").phase, Phase::Ready(_)) {
+                return Err("No update is downloaded.".into());
+            }
+            eprintln!("Update: ending FM-1 for FM-1.sh to put the update in place");
+            RESTART_ASKED.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+
+        /// End FM-1 so that FM-1.sh puts the version before back.
+        pub fn go_back(&self) -> Result<(), String> {
+            self.can()?;
+            let Some(previous) = self.view().previous else { return Err("No version before this one is kept.".into()) };
+            fs::write(self.dir.join("back"), &previous).map_err(|e| e.to_string())?;
+            let _ = fs::remove_dir_all(self.dir.join("staged"));
+            eprintln!("Update: ending FM-1 for FM-1.sh to put {previous} back");
+            RESTART_ASKED.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    fn fetch_and_stage(dir: &Path, r: &Release, state: &Mutex<State>) -> Result<(), String> {
+        let _ = fs::create_dir_all(dir);
+        let get = |asset: &Asset, to: &Path, count: bool| -> Result<Vec<u8>, String> {
+            let mut progress = |got: u64| {
+                let mut s = state.lock().expect("update");
+                if count {
+                    s.phase = Phase::Downloading(got.min(asset.size), asset.size);
+                }
+                !s.cancel
+            };
+            let code = hub::get(&asset.url, to, &[], &mut progress)?;
+            let bytes = fs::read(to).map_err(|e| e.to_string());
+            let _ = fs::remove_file(to);
+            if code != 200 && !(code == 0 && asset.url.starts_with("file://")) {
+                return Err(format!("{}: HTTP {code}", asset.name));
+            }
+            bytes
+        };
+        let sums = get(&r.sums, &dir.join("sums.part"), false)?;
+        let want = sum_for(&String::from_utf8_lossy(&sums), &r.zip.name).ok_or(format!("SHA256SUMS has no line for {}", r.zip.name))?;
+        if r.zip.digest.as_ref().is_some_and(|d| *d != format!("sha256:{want}")) {
+            return Err("GitHub's digest of the zip is not the one in SHA256SUMS".into());
+        }
+        let zip = get(&r.zip, &dir.join("download.zip.part"), true)?;
+        let sha = format!("{:x}", Sha256::digest(&zip));
+        if zip.len() as u64 != r.zip.size || sha != want {
+            return Err(format!("the zip ({} bytes) is not the release's: its sha256 is not the one in SHA256SUMS", zip.len()));
+        }
+        let files = files_of(&zip, &r.version)?;
+        let part = dir.join("staged.part");
+        let _ = fs::remove_dir_all(&part);
+        let write = || -> std::io::Result<()> {
+            for (rel, body) in &files {
+                let to = part.join(rel);
+                fs::create_dir_all(to.parent().unwrap_or(&part))?;
+                fs::write(&to, body)?;
+            }
+            fs::write(part.join(".files"), files.iter().map(|f| format!("{}\n", f.0)).collect::<String>())?;
+            fs::write(part.join(".version"), &r.version)?;
+            let staged = dir.join("staged");
+            let _ = fs::remove_dir_all(&staged);
+            fs::rename(&part, &staged)?;
+            // (last: FM-1.sh puts nothing in place without it)
+            fs::write(staged.join(".ready"), &r.version)
+        };
+        write().map_err(|e| {
+            let _ = fs::remove_dir_all(&part);
+            format!("could not unpack it: {e}")
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn versions() {
+            assert!(newer("1.2.1", "1.2.0"));
+            assert!(newer("v1.10.0", "1.9.9"));
+            assert!(newer("2", "1.9"));
+            assert!(!newer("1.2.0", "1.2.0"));
+            assert!(!newer("1.2", "1.2.0"));
+            assert!(!newer("1.2.0-rc1", "1.1.0"));
+            assert!(!newer("1.1.0", "1.2.0"));
+        }
+
+        #[test]
+        fn targets() {
+            assert_eq!(target("ports/FM-1.sh").as_deref(), Some("FM-1.sh"));
+            assert_eq!(target("ports/fm1/fm1-brick").as_deref(), Some("fm1/fm1-brick"));
+            assert_eq!(target("ports/fm1/LICENSE.txt").as_deref(), Some("fm1/LICENSE.txt"));
+            for no in ["README.txt", "ports/fm1/firmware/README.txt", "ports/fm1/ui.ini", "ports/fm1/midi.ini", "ports/fm1/fm1.last", "ports/fm1/fm1.runs", "ports/fm1/fm1.log", "ports/fm1/saves/x.flash", "ports/fm1/../x", "ports/fm1/.hidden", "ports/other.sh", "/ports/FM-1.sh"] {
+                assert_eq!(target(no), None, "{no}");
+            }
+        }
+
+        #[test]
+        fn sums_and_release() {
+            let hex = "a".repeat(64);
+            let sums = format!("{hex}  FM-1-Brick-v1.2.2.zip\n{}  fm1-brick-v1.2.2-aarch64\n", "b".repeat(64));
+            assert_eq!(sum_for(&sums, "FM-1-Brick-v1.2.2.zip"), Some(hex.clone()));
+            assert_eq!(sum_for(&sums, "other.zip"), None);
+            let json = format!(
+                r###"{{"tag_name":"v1.2.2","published_at":"2027-01-05T10:00:00Z","body":"## Fixed\n- **Baud Girl** clicks less\n\n🤖 Generated with [Claude Code](x)","assets":[
+                {{"name":"FM-1-Brick-v1.2.2.zip","size":123,"digest":"sha256:{hex}","browser_download_url":"{DOWNLOADS}v1.2.2/FM-1-Brick-v1.2.2.zip"}},
+                {{"name":"SHA256SUMS","size":200,"browser_download_url":"{DOWNLOADS}v1.2.2/SHA256SUMS"}}]}}"###
+            );
+            let r = parse_release(&json, &|u| u.starts_with(DOWNLOADS)).expect("release");
+            assert_eq!((r.version.as_str(), r.date.as_str(), r.zip.size), ("1.2.2", "2027-01-05", 123));
+            assert_eq!(r.notes, vec!["Baud Girl clicks less".to_string()]);
+            assert_eq!(r.zip.digest, Some(format!("sha256:{hex}")));
+            assert!(parse_release(&json, &|_| false).is_err());
+        }
+
+        /// A zip as `zip -r` makes it: one deflated and one stored entry, and a folder.
+        fn zip_of(files: &[(&str, &[u8], bool)]) -> Vec<u8> {
+            use std::io::Write;
+            let (mut out, mut dir) = (Vec::new(), Vec::new());
+            let mut n = 0u16;
+            for (name, body, deflate) in files {
+                let data = if *deflate {
+                    let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                    e.write_all(body).unwrap();
+                    e.finish().unwrap()
+                } else {
+                    body.to_vec()
+                };
+                let at = out.len() as u32;
+                let method: u16 = if *deflate { 8 } else { 0 };
+                out.extend([0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0]);
+                out.extend(method.to_le_bytes());
+                out.extend([0u8; 8]);
+                out.extend((data.len() as u32).to_le_bytes());
+                out.extend((body.len() as u32).to_le_bytes());
+                out.extend((name.len() as u16).to_le_bytes());
+                out.extend(0u16.to_le_bytes());
+                out.extend(name.as_bytes());
+                out.extend(&data);
+                dir.extend([0x50, 0x4b, 0x01, 0x02, 20, 3, 20, 0, 0, 0]);
+                dir.extend(method.to_le_bytes());
+                dir.extend([0u8; 8]);
+                dir.extend((data.len() as u32).to_le_bytes());
+                dir.extend((body.len() as u32).to_le_bytes());
+                dir.extend((name.len() as u16).to_le_bytes());
+                dir.extend([0u8; 12]);
+                dir.extend(at.to_le_bytes());
+                dir.extend(name.as_bytes());
+                n += 1;
+            }
+            let cd = out.len() as u32;
+            out.extend(&dir);
+            out.extend([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+            out.extend(n.to_le_bytes());
+            out.extend(n.to_le_bytes());
+            out.extend((dir.len() as u32).to_le_bytes());
+            out.extend(cd.to_le_bytes());
+            out.extend(0u16.to_le_bytes());
+            out
+        }
+
+        #[test]
+        fn unpacks() {
+            let bin = b"\x7fELF ... fm1-brick-version=1.2.2 ...".repeat(50);
+            let zip = zip_of(&[("README.txt", b"hello", false), ("ports/", b"", false), ("ports/FM-1.sh", b"#!/bin/sh\n", true), ("ports/fm1/fm1-brick", &bin, true), ("ports/fm1/ui.ini", b"x", false), ("ports/fm1/firmware/README.txt", b"y", false)]);
+            let files = files_of(&zip, "1.2.2").expect("files");
+            let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+            assert_eq!(names, ["FM-1.sh", "fm1/fm1-brick"]);
+            assert_eq!(files[1].1, bin);
+            assert!(files_of(&zip, "1.2.3").is_err());
+            let no_sh = zip_of(&[("ports/fm1/fm1-brick", &bin, true)]);
+            assert!(files_of(&no_sh, "1.2.2").is_err());
+            assert!(unzip(b"not a zip at all, not at all").is_err());
+        }
     }
 }

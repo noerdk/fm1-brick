@@ -97,6 +97,7 @@ dependencies = [
 name = "fm1-brick"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "fm1-eng",
  "fm1-soc",
  "font8x8",

@@ -7,11 +7,15 @@ version=$2
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 out="$root/build/release"
 stage="$out/FM-1-Brick-$version"
+# (the binary has to say the version it is packaged as: an update checks it, see docs/updates.md)
+grep -a -q "fm1-brick-version=${version#v}" "$bin" || { echo "$bin does not say fm1-brick-version=${version#v} (update::VERSION in main.rs)" >&2; exit 1; }
 rm -rf "$stage"
 mkdir -p "$stage/ports/fm1/firmware"
 cp "$root/port/FM-1.sh" "$stage/ports/FM-1.sh"
 cp "$bin" "$stage/ports/fm1/fm1-brick"
 chmod 755 "$stage/ports/FM-1.sh" "$stage/ports/fm1/fm1-brick"
+# (what FM-1.sh says it replaced when an update goes in)
+echo "${version#v}" > "$stage/ports/fm1/VERSION"
 cp "$root/LICENSE" "$stage/ports/fm1/LICENSE.txt"
 cp "$root/licenses/fm1-emu-LICENSE" "$stage/ports/fm1/LICENSE-fm1-emu.txt"
 cp "$root/licenses/FidelityFX-FSR-LICENSE" "$stage/ports/fm1/LICENSE-FidelityFX-FSR.txt"

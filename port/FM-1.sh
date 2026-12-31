@@ -15,6 +15,82 @@ while [ "$i" -gt 0 ]; do
 done
 exec >"$dir/fm1.log" 2>&1
 printf 'FM-1 started %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+# Updates of the port itself (the picker's SELECT, docs/updates.md). The port downloads a release,
+# checks it and unpacks its files into fm1/update/staged/, then ends with status 42; here those
+# files are put in place (only the ones listed in staged/.files: this script and plain files of
+# fm1/), the ones they replace kept in fm1/update/previous/, and FM-1 starts again. A new version
+# that ends with an error in its first 15 s (it removes fm1/update/trial once it has run that
+# long) is put back at once by the version before; fm1/update/back (Y in the panel) goes back by
+# hand. FM1_UPDATER tells the port that this script does this.
+export FM1_UPDATER=1
+upd="$dir/update"
+ports="$(dirname "$0")"
+upd_ok() { # a path an update may write: relative, no "..", no hidden names
+    case "$1" in "" | /* | *..* | .* | */.*) return 1 ;; esac
+}
+upd_restore() { # $1: a backup made by upd_apply: its files back in place, the ones added removed
+    [ -f "$1/.added" ] && while IFS= read -r rel; do upd_ok "$rel" && rm -f "$ports/$rel"; done < "$1/.added"
+    [ -f "$1/.files" ] && while IFS= read -r rel; do
+        upd_ok "$rel" && [ -f "$1/$rel" ] && mv -f "$1/$rel" "$ports/$rel"
+    done < "$1/.files"
+    chmod 755 "$ports/FM-1.sh" "$dir/fm1-brick" 2>/dev/null
+    return 0
+}
+upd_apply() {
+    new=$(cat "$upd/staged/.version" 2>/dev/null)
+    old=$(cat "$dir/VERSION" 2>/dev/null || echo "the version before")
+    b="$upd/previous.new"
+    rm -rf "$b" && mkdir -p "$b" || return 1
+    : > "$b/.files"; : > "$b/.added"; echo "$old" > "$b/.version"
+    ok=1
+    while IFS= read -r rel; do
+        upd_ok "$rel" || continue
+        [ -f "$upd/staged/$rel" ] || { ok=0; break; }
+        if [ -f "$ports/$rel" ]; then
+            mkdir -p "$b/$(dirname "$rel")" && cp -p "$ports/$rel" "$b/$rel" || { ok=0; break; }
+            echo "$rel" >> "$b/.files"
+        else
+            echo "$rel" >> "$b/.added"
+        fi
+    done < "$upd/staged/.files"
+    if [ "$ok" = 1 ]; then
+        while IFS= read -r rel; do
+            upd_ok "$rel" || continue
+            mkdir -p "$ports/$(dirname "$rel")" && mv -f "$upd/staged/$rel" "$ports/$rel" || { ok=0; break; }
+        done < "$upd/staged/.files"
+    fi
+    if [ "$ok" = 1 ]; then
+        chmod 755 "$ports/FM-1.sh" "$dir/fm1-brick" 2>/dev/null
+        rm -rf "$upd/previous" && mv "$b" "$upd/previous"
+        echo "$new" > "$upd/trial"
+        echo "updated $old $new" > "$upd/result"
+        printf 'Update: %s put in place (was %s); the files it replaced are in fm1/update/previous\n' "$new" "$old"
+    else
+        upd_restore "$b"; rm -rf "$b"
+        echo "error $new" > "$upd/result"
+        printf 'Update: %s could not be put in place; %s kept as it was\n' "$new" "$old"
+    fi
+    rm -rf "$upd/staged"
+}
+upd_back() { # $1: back (asked for) or failed; $2: the exit status
+    [ -f "$upd/previous/.files" ] || return 1
+    cur=$(cat "$dir/VERSION" 2>/dev/null || echo "this version")
+    was=$(cat "$upd/previous/.version" 2>/dev/null || echo "the version before")
+    upd_restore "$upd/previous"
+    rm -rf "$upd/previous" "$upd/trial" "$upd/staged"
+    echo "$1 $cur $was ${2:-}" > "$upd/result"
+    printf 'Update: %s put back (%s: %s)\n' "$was" "$1" "$cur"
+}
+if [ -z "${FM1_UPDATE_PASS:-}" ]; then
+    if [ -f "$upd/back" ]; then
+        rm -f "$upd/back"
+        upd_back back && FM1_UPDATE_PASS=1 exec /bin/sh "$0" "$@"
+    elif [ -f "$upd/staged/.ready" ] && [ -f "$upd/staged/.files" ]; then
+        upd_apply
+        FM1_UPDATE_PASS=1 exec /bin/sh "$0" "$@"
+    fi
+fi
+unset FM1_UPDATE_PASS
 # KNULLI's TrimUI SDL2 build exposes its framebuffer/EGL backend as "mali".
 export SDL_VIDEODRIVER="${FM1_SDL_VIDEODRIVER:-mali}"
 # PipeWire's socket is in /var/run: EmulationStation sets this, a shell over SSH does not (no sound)
@@ -73,16 +149,30 @@ export FM1_PREBOOT_WARM="${FM1_PREBOOT_WARM:-0}"
 printf 'FM-1 SDL video backend: %s\n' "$SDL_VIDEODRIVER"
 # While FM-1 runs, let the CPU reach its top frequency (KNULLI caps it at 1.608 of 1.8 GHz;
 # a firmware measured 8% faster). Put back as it was on the way out. FM1_CPU_MAX=0 leaves it alone.
+# And keep it there (the lowest frequency raised to the top too): KNULLI's governor (schedutil)
+# lowers the clock of all four cores while the emulator sleeps between its runs, and the run after
+# such a sleep took up to three times as long (a Brick Pro, Baud Girl: ~12 runs a second of 8-12 ms
+# instead of 3, and the sound's queue ran empty about 11 times in 2 minutes; held at the top, no
+# run over 7 ms and no empty queue). FM1_CPU_FLOOR=0 leaves the lowest frequency alone.
 restore=""
+restore_min=""
 if [ "${FM1_CPU_MAX:-1}" != 0 ]; then
     for policy in /sys/devices/system/cpu/cpufreq/policy*; do
         [ -w "$policy/scaling_max_freq" ] && [ -r "$policy/cpuinfo_max_freq" ] || continue
         restore="$restore $policy:$(cat "$policy/scaling_max_freq")"
         cat "$policy/cpuinfo_max_freq" > "$policy/scaling_max_freq" 2>/dev/null || true
-        printf 'CPU %s max: %s kHz\n' "${policy##*/}" "$(cat "$policy/scaling_max_freq")"
+        if [ "${FM1_CPU_FLOOR:-1}" != 0 ] && [ -w "$policy/scaling_min_freq" ]; then
+            restore_min="$restore_min $policy:$(cat "$policy/scaling_min_freq")"
+            cat "$policy/scaling_max_freq" > "$policy/scaling_min_freq" 2>/dev/null || true
+        fi
+        printf 'CPU %s max: %s kHz, min: %s kHz\n' "${policy##*/}" "$(cat "$policy/scaling_max_freq")" "$(cat "$policy/scaling_min_freq" 2>/dev/null)"
     done
 fi
 put_back() {
+    # (the lowest first: it may not be put above the highest)
+    for entry in $restore_min; do
+        echo "${entry#*:}" > "${entry%%:*}/scaling_min_freq" 2>/dev/null || true
+    done
     for entry in $restore; do
         echo "${entry#*:}" > "${entry%%:*}/scaling_max_freq" 2>/dev/null || true
     done
@@ -142,4 +232,17 @@ usb_midi_up
 status=0
 "$dir/fm1-brick" "$dir" || status=$?
 printf 'FM-1 exited with status %s\n' "$status"
+# (an update to put in place or the version before to go back to: status 42; a new version that
+# ended with an error before it had run 15 s: the version before back)
+again=0
+[ "$status" = 0 ] && rm -f "$upd/trial"
+if [ "$status" = 42 ]; then
+    again=1
+elif [ -f "$upd/trial" ] && [ "$status" != 0 ] && upd_back failed "$status"; then
+    again=1
+fi
+if [ "$again" = 1 ]; then
+    put_back; usb_midi_down; trap - EXIT INT TERM
+    exec /bin/sh "$0" "$@"
+fi
 exit "$status"

@@ -8,7 +8,7 @@
 Load your own firmware from the SD card, or browse and install firmwares from
 [The Firmware Hub](https://thefirmwarehub.com) right on the device.
 
-[![Release](https://img.shields.io/badge/release-v1.2.0-42f5f5?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.2.1-42f5f5?style=flat-square)](CHANGELOG.md)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-5fe3a1?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-KNULLI%20%C2%B7%20Brick%20%2F%20Brick%20Pro%20%2F%20Smart%20Pro-f2c46d?style=flat-square)](#install)
 [![Rust](https://img.shields.io/badge/rust-stable-ff7a59?style=flat-square)](docs/building.md)
@@ -44,6 +44,9 @@ both sides.
   checks its size and SHA-256 against the list, and installs it into LOCAL. Updates and withdrawn
   versions are marked. The list is read at most once a day, and nothing about you or the device
   is sent ([docs/hub.md](docs/hub.md)).
+- **Updates over the air:** SELECT in the picker shows the latest release; A downloads it,
+  checks its SHA-256 and installs it, keeping the version before to go back to
+  ([docs/updates.md](docs/updates.md)).
 - **Preboot:** the firmwares you used last boot behind the picker, so choosing one is instant.
 - **Preset carry-over:** move your saved presets to a new version of the same firmware.
 
@@ -83,7 +86,7 @@ both sides.
 - **USB audio to the computer:** record the Brick's sound over the same cable.
 - **USB DAC or headphones:** send the sound to a USB-C DAC instead of the Brick's output, or to
   both at once.
-- **Latency setting:** Balanced, Stable (for firmwares that click, such as Baud Girl) or Fast
+- **Latency setting, per firmware:** Balanced, Stable (for firmwares that click) or Fast
   (about 25 ms less delay).
 
 How to cable a controller and a computer, the CTL-1 setup and `midi.ini`:
@@ -139,7 +142,7 @@ You need a TrimUI Brick, Brick Pro or Smart Pro running [KNULLI](https://knulli.
 works on all of them: the port takes the Smart Pro's layout when the display is 16:9
 (`FM1_DEVICE` sets it by hand, [docs/configuration.md](docs/configuration.md)).
 
-1. Download `FM-1-Brick-v1.2.0.zip` from the [latest release](../../releases/latest).
+1. Download `FM-1-Brick-v1.2.1.zip` from the [latest release](../../releases/latest).
 2. Unzip it onto the SD card's `roms/` share, so that you get `roms/ports/FM-1.sh` and
    `roms/ports/fm1/`. On the device the folder is `/userdata/roms/ports`.
 3. Put your firmware packages (`.fwsc`) into `roms/ports/fm1/firmware/`, or skip this step and
@@ -155,8 +158,9 @@ works on all of them: the port takes the Smart Pro's layout when the display is 
    ```
 
 The port keeps its saves, logs and settings in `ports/fm1/`
-([docs/configuration.md](docs/configuration.md)). To update, replace `FM-1.sh` and
-`fm1/fm1-brick`; your firmware and saves stay as they are.
+([docs/configuration.md](docs/configuration.md)). To update: from 1.2.1 on, press SELECT in the
+picker ([docs/updates.md](docs/updates.md)). Older versions need `FM-1.sh` and `fm1/fm1-brick`
+replaced by hand once. Your firmware and saves stay as they are either way.
 
 ## Connecting MIDI
 
@@ -202,7 +206,7 @@ notes each, steady state from 20 s after the firmware was chosen, every firmware
 | SHRUB v1.92 | 1.000 | 0 | ✅ |
 | new SHRUB | 1.000 | 0 | ✅ |
 | SHRUB V2.90 | 1.000 | 0 | ✅ (72 % CPU) |
-| Baud Girl FM-1+VA v102 | 0.990 | 3 | ✅ set Latency to Stable (below) |
+| Baud Girl FM-1+VA v102 and 1.0.3 | 1.000 | 10 in 105 s (the same on upstream fm1-emu) | ✅ from 1.2.1 (the CPU held at its top clock, below) |
 | stock FM-1_015 | 0.994 | 2 | ✅ |
 | Hortator 1.0.1 | 1.000 | 0 | ✅ |
 | Felucca 1.8.5 | 1.000 | 0 | ✅ |
@@ -212,11 +216,16 @@ notes each, steady state from 20 s after the firmware was chosen, every firmware
 | X0X 1.3.1 | 0.999 | 0 | ✅ (at 97–98 % CPU) |
 | Melodee 1.6.1 | 0.867 | 0 | ⚠️ does not keep up yet |
 
-**Clicks in a firmware?** Open the port menu (MENU) and set **Latency** to **Stable**: a bigger
-audio buffer that rides over the moments where the firmware briefly runs behind. It takes effect
-when a firmware next starts and adds about 60 ms of delay. This takes away the clicks Baud Girl
-(FM-1+VA v102) has with the default, Balanced. With sound on a Brick Pro (2026-12-31), the port
-plays Baud Girl at 0.994x, SHRUB 2026-12-13 at 0.873x and the other SHRUBs at 1.000x.
+**Clicks in a firmware?** From 1.2.1, `FM-1.sh` holds the CPU at its top clock while the port
+runs. KNULLI's governor used to lower the clock while the emulator slept between its runs, and
+the run after that took up to three times as long. With the default Latency (Balanced), Baud
+Girl's sound queue then ran empty about 11 times in 2 minutes; held at the top clock, it never
+did, for v102 or 1.0.3 (a Brick Pro with sound, 2026-12-31). This costs some battery while FM-1
+runs, and `FM1_CPU_FLOOR=0` turns it off. If a firmware still clicks, open the port menu (MENU)
+while it plays and set **Latency** to **Stable**. That gives a bigger audio buffer, for that firmware only,
+from its next start, with about 60 ms more delay. Baud Girl still misses about 10 audio blocks in
+105 s of its own; upstream fm1-emu misses them at the same moments, so engine speed is not the
+cause. SHRUB 2026-12-13 runs at 0.88x: it is short of CPU even at the top clock.
 
 The Smart Pro has the Brick's chip. Its layout was tried on one Smart Pro (the Smart Pro S is
 untested); there, the LCD's smoothing also takes time, and the heaviest firmwares can drop sound.
@@ -249,6 +258,7 @@ and `FM1_TEST_SCRIPT` drives it from a script ([docs/testing.md](docs/testing.md
 | [port/CONTROLS.md](port/CONTROLS.md) | Every control, the port menu, the Smart Pro, per-firmware layouts, USB audio |
 | [docs/midi.md](docs/midi.md) | MIDI: cabling, a real FM-1 with CTL-1, the MIDI view, `midi.ini`, the computer link, troubleshooting |
 | [docs/hub.md](docs/hub.md) | The Firmware Hub client and the rules it follows |
+| [docs/updates.md](docs/updates.md) | Updates over the air: what is checked, going back, the files |
 | [docs/configuration.md](docs/configuration.md) | `FM1_*` switches and the files in `fm1/` |
 | [docs/what-we-built.md](docs/what-we-built.md) | What this project adds to fm1-emu and what makes it fast |
 | [docs/architecture.md](docs/architecture.md) | How the pieces fit: upstream, the engine, the port |

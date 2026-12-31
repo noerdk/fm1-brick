@@ -7,6 +7,71 @@ All notable changes to FM-1 for the TrimUI Brick. The format follows
 Releases before 1.1.1 were made while the project was developed in a private repository. Their
 entries are kept here as history; 1.1.1 is the first release from this repository.
 
+## [1.2.1] - 2026-12-31
+
+### Added
+- Updates over the air ([docs/updates.md](docs/updates.md)). SELECT in the picker shows this
+  version and the latest release on GitHub (asked at most once a day while the picker is shown;
+  `updates = off` in `ui.ini`: only when asked). A downloads the new release, keeps it only if
+  its size, its SHA-256 (in `SHA256SUMS` and GitHub's digest) and its binary's version are the
+  release's, and unpacks only the launcher and the port's own files. Firmware, saves and settings
+  are never written. Install now restarts FM-1 with it. `FM-1.sh` puts the files in place and keeps
+  the ones they replace. A new version that ends with an error in its first 15 s is put back by
+  itself, and Y goes back by hand.
+- `fm1/VERSION` in the release zip, and `fm1-brick-version=<version>` in the binary, which
+  `tools/package-release.sh` checks.
+
+### Fixed
+- Baud Girl's clicks with the default Latency. `FM-1.sh` now holds the CPU at its top clock while
+  the port runs: it raises `scaling_min_freq` along with the maximum, and puts both back on the
+  way out, the minimum first. KNULLI's governor (schedutil, one clock for all four cores) had
+  lowered the clock while the emulator slept between its runs, and the next run took 8-12 ms
+  instead of 3. The guest work was the same; a per-thread profile of slow and normal runs was
+  identical. `FM1_CPU_FLOOR=0` turns it off. Stable is no longer needed for Baud Girl.
+
+### Changed
+- Latency is now kept for each firmware: the port menu's Latency row sets it for the firmware
+  playing, so Baud Girl (FM-1+VA) can stay on Stable while the others stay on Balanced. A
+  firmware without its own setting uses `latency` in `ui.ini` as before (`latency.<sha256's
+  first 16>` holds a firmware's own).
+- The picker's footer shows SELECT Updates.
+
+### Tested
+- On the Mac: the update module's tests (versions, which zip entries go where, SHA256SUMS and
+  GitHub's answer, unpacking stored and deflated zips). Then the updater through `FM-1.sh` with a
+  `file://` release of a test version 1.2.2:
+  - downloaded, put in place and started, with the firmware and `ui.ini` unchanged;
+  - Y back to 1.2.1;
+  - a version that exits at once, put back by itself;
+  - a zip with one byte changed, refused with nothing changed.
+- Picker and update panel renders on the Brick and the Smart Pro layouts.
+- On a Brick Pro, in a test folder with the installed port untouched:
+  - GitHub's real API was asked: 1.2.0 latest, so 1.2.1 is up to date;
+  - a `file://` 1.2.2 was downloaded, put in place by `FM-1.sh` under the device's shell, and
+    started;
+  - Y went back to 1.2.1, the binaries byte for byte;
+  - the real data and the installed `FM-1.sh` were unchanged, and the CPU limits came back to
+    408/1608 MHz.
+- The CPU floor on a Brick Pro: the release binary of 1.2.0, Balanced, sound on, steady 105 s:
+
+  | Baud Girl | queue empty | missed refills | speed | slow runs (over 6 ms) |
+  |---|---|---|---|---|
+  | v102, before | 11 | 10 | 0.995x | 1,185 |
+  | v102, CPU held | 0 | 10 | 1.000x | 22 |
+  | 1.0.3, before | 12 | 10 | 0.992x | |
+  | 1.0.3, CPU held | 0 | 10 | 1.000x | |
+
+  The six other firmwares, 60 s each, were as fast or faster with it. SHRUB 2026-12-13 stays at
+  0.879x: it is short of CPU even at the top clock. The missed refills are the same on upstream
+  fm1-emu and on a Mac at 35 % load, so they are the firmware's own timing, not the host.
+
+### Known issues
+- SHRUB 2026-12-13 runs below real time (0.88x with sound): it is short of CPU even at the top
+  clock, which needs engine work.
+- Updates over the air start with this version: 1.2.0 and older are updated by hand once.
+- Releases are trusted through HTTPS and this repository's GitHub releases; they are not signed
+  with a key of their own.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added
@@ -240,5 +305,6 @@ newest work is listed first.
 - Upstream fm1-emu has 72 commits since the core this release is built on (`59842ca`); they are
   not merged yet.
 
+[1.2.1]: ../../releases/tag/v1.2.1
 [1.2.0]: ../../releases/tag/v1.2.0
 [1.1.1]: ../../releases/tag/v1.1.1
