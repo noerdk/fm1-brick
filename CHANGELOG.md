@@ -7,6 +7,33 @@ All notable changes to FM-1 for the TrimUI Brick. The format follows
 Releases before 1.1.1 were made while the project was developed in a private repository. Their
 entries are kept here as history; 1.1.1 is the first release from this repository.
 
+## [1.2.2] - 2026-12-31
+
+### Changed
+- Faster reads of the chip's timer count in translated code. At the chip's 240 MHz clock the
+  engine now gets the count with a multiply and a shift instead of two 64-bit divides, which are slow on
+  the Brick's Cortex-A53. The result is the same for every input, and other clocks keep the
+  divides. Firmwares that wait on the timer in a tight loop gain the most:
+
+  | Firmware (Brick Pro, sound on, notes played) | 1.2.1 | 1.2.2 |
+  |---|---|---|
+  | CoralFlower 8.1 | 0.72-0.73x | 0.79-0.80x |
+  | SHRUB 2026-12-13 | 0.87-0.88x | 0.93x |
+  | Baud Girl v102 and 1.0.3, SHRUB 12-12, V2.68, v1.92, V2.90 | 1.00x | 1.00x |
+
+### Tested
+- RAM, both cores' registers and the audio were bit-identical with and without the change over
+  15-20 guest seconds for CoralFlower, SHRUB 2026-12-13, SHRUB V2.90 and Baud Girl v102.
+- Lockstep against the interpreter gave the same result before and after.
+- asmcheck against llvm-mc passed for 105 instructions, including the new `umulh`.
+- A unit test compares the fast count with the divided one.
+- The first release to reach the port through its own updater (1.2.1's SELECT).
+
+### Known issues
+- CoralFlower 8.1 is still below real time. About half its core-0 work is a wait on the timer
+  inside an interrupt handler, which cannot be skipped exactly yet.
+- SHRUB 2026-12-13 is now limited by the FM-1's second core.
+
 ## [1.2.1] - 2026-12-31
 
 ### Added
@@ -305,6 +332,7 @@ newest work is listed first.
 - Upstream fm1-emu has 72 commits since the core this release is built on (`59842ca`); they are
   not merged yet.
 
+[1.2.2]: ../../releases/tag/v1.2.2
 [1.2.1]: ../../releases/tag/v1.2.1
 [1.2.0]: ../../releases/tag/v1.2.0
 [1.1.1]: ../../releases/tag/v1.1.1
