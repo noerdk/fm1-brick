@@ -50,6 +50,7 @@ worker batches calls the same way for every firmware.
 | `FM1_FPS` | `30` | Most LCD frames drawn a second (1–60). |
 | `FM1_SDL_SLEEP_US` | `4000` | The SDL loop's sleep (100–20000 µs). |
 | `FM1_WINDOWED` | off | Set: a window instead of full screen (desktop testing). |
+| `FM1_DEVICE` | from the display | `smartpro` or `brick`: the layout and buttons of that handheld. Unset, a 16:9 display (the Smart Pro's 1280x720) is the Smart Pro and any other the Brick. The log's `Device:` line says which was chosen and why. |
 
 ## Features
 
@@ -59,8 +60,8 @@ worker batches calls the same way for every firmware.
 | `FM1_WATCHDOG_SECS` | `20` | A firmware that has drawn nothing and played nothing this long after its start is stopped and marked "does not run". `0`: off. |
 | `FM1_HUB_NET` | on | `0`: no network use at all. The HUB tab shows only the list kept on the device. |
 | `FM1_HUB_URL` | the hub's `catalog.json` | Another address for the list (testing, also `file://`). |
-| `FM1_MIDI` | on | USB MIDI keyboard: notes play the panel's keys, and everything else goes to MIDI IN. `midi`: notes go to MIDI IN too. `0`: off. |
-| `FM1_USB_MIDI` | on | `FM-1.sh`: while FM-1 runs, the Brick is a USB MIDI device ("FM-1 Brick") for a computer on its USB-C port ([CONTROLS.md](../port/CONTROLS.md)). `0`: never. |
+| `FM1_MIDI` | on | USB MIDI keyboard or controller: notes play the panel's keys, CCs and program changes do what `fm1/midi.ini` says, and everything else goes to MIDI IN ([midi.md](midi.md)). `midi`: everything goes to MIDI IN as it is. `0`: off. |
+| `FM1_USB_MIDI` | on | `FM-1.sh`: while FM-1 runs, the Brick is a USB MIDI device ("FM-1 Brick") for a computer on its USB-C port (on a Brick Pro the lower one; [midi.md](midi.md)). `0`: never. |
 | `FM1_USB_AUDIO` | on | `FM-1.sh` and the port: the same USB device is also an audio input on the computer, carrying what FM-1 plays (44.1 kHz, 16 bit, stereo). `0`: MIDI only. |
 | `FM1_MIDI_DEV` | auto | A fixed device path instead of `/dev/snd/midiC*D*` (testing: a FIFO). |
 | `FM1_WARM` | on | Warm lists (upstream path only). `0`: none applied, recorded or written. |
@@ -106,7 +107,8 @@ The port's core and the engine read more switches: the HLE pieces (`FM1_HLE`, `F
 | `fm1.log`, `fm1.log.1` … `fm1.log.4` | This launch's log and the four before it, rotated by `FM-1.sh`. |
 
 | `input.conf` | Optional. Overrides the input codes for F1, F2 and the slider, and sets `leds = off/auto/on` ([CONTROLS.md](../port/CONTROLS.md#f1-f2-the-slider-and-the-leds-fm1inputconf)). Without it the port uses the Brick Pro's codes it finds itself. |
-| `ui.ini` | The port's settings: `coach = seen` (the one-time hint was shown), `latency = balanced\|stable\|fast`, `output = brick\|usb\|both`, `view = controls\|zoom`. |
+| `ui.ini` | The port's settings: `coach = seen` (the one-time hint was shown), `latency = balanced\|stable\|fast`, `output = brick\|usb\|both`, `view = controls\|zoom\|midi`, `midi_view = off` (the MIDI view never comes by itself). |
+| `midi.ini` | What a USB MIDI controller's CCs, program changes and notes do: written with CTL-1's defaults the first time one is found ([midi.md](midi.md)). |
 | `LICENSE.txt`, `LICENSE-fm1-emu.txt`, `OFL-Barlow.txt`, `OFL-PressStart2P.txt` | The licences that go with the binary: this project's (MIT), fm1-emu's (MIT) and the picker fonts' (SIL OFL 1.1). |
 
 Button layouts live in the per-firmware `.controls` files.

@@ -26,6 +26,7 @@ otherwise. "Bench" is the headless benchmark with held notes, and "port" is the 
 | 2026-12-30 | **v1.0.0: the play screen as the FM-1's panel**: the 14 buttons as tiles with live LEDs, a KNOBS / KEYS strip (eight scales), zoom, Latency and Sound (USB DAC) in the port menu, partial redraws | SHRUB V2.68 1.00x, 0 missed, emulator 81–83 % busy; a note or knob click redraws in 4–6 ms on the Brick. |
 | 2026-12-30 | **v1.1.0: upstream merged** (fm1-emu `80943d6` into the port's core), SEL for SCL, KEYS in NAVIGATE, artwork for the ports list | Lockstep against upstream `80943d6` SAME on all eleven firmwares; the Brick stays at 1.00x |
 | 2026-12-30 | **v1.1.1: first public source release**: the old path's per-firmware shortcuts removed, preboot floor 7 s for every firmware | Lockstep SAME on all eleven firmwares from a clean checkout; engine behaviour identical to 1.1.0; on the Brick as fast as 1.1.0 or faster (PGO build) |
+| 2026-12-31 | **v1.2.0: the Smart Pro, MIDI CC and the MIDI view**: nullband's Smart Pro layout in the same binary, a real FM-1 running CTL-1 as the controller, `midi.ini`, the firmware folder watched | With sound on a Brick Pro: as fast as 1.1.1 or faster on all six firmwares; Baud Girl's clicks gone with Latency: Stable |
 
 
 The old path (deep1–deep14) was a series of patches to upstream's JIT. It is not in this

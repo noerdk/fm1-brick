@@ -17,6 +17,8 @@ exec >"$dir/fm1.log" 2>&1
 printf 'FM-1 started %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
 # KNULLI's TrimUI SDL2 build exposes its framebuffer/EGL backend as "mali".
 export SDL_VIDEODRIVER="${FM1_SDL_VIDEODRIVER:-mali}"
+# PipeWire's socket is in /var/run: EmulationStation sets this, a shell over SSH does not (no sound)
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/var/run}"
 export FM1_KNULLI_LAYOUT=1
 # The new engine runs every firmware by default; FM1_ENGINE=upstream
 # (or 0) runs upstream's emulator instead.

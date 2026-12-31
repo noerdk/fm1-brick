@@ -72,6 +72,26 @@ lets every latch go. `latch = off` in a layout's `[settings]` turns R2 latching 
 A stick turns faster the further it is pushed (about 2 to 40 steps a second). The dead zone is 25 %
 of the travel (`stick_deadzone` in a layout, 5..80).
 
+### TrimUI Smart Pro
+
+The same port runs on the Smart Pro (1280 x 720): it takes the Smart Pro's layout on a 16:9
+display (`FM1_DEVICE=smartpro` or `brick` chooses by hand). The FM-1's screen fills the height in
+the middle, enlarged with smooth edges, with the 14 tiles on both sides. The buttons are the
+Brick's, with these differences:
+
+| Control | On the Smart Pro |
+| --- | --- |
+| F1, F2 | none: the port menu's "Back to the firmwares" does F1's job, and nothing latches (hold the function button instead) |
+| sticks | turn KNOB1-4 as on the Brick Pro (R2 held: PRESETS, MASTER, ALGORITHM, SELECT) |
+| L3 / R3 | none |
+| KEYS | each note is drawn where its button is on the Smart Pro |
+
+The help pages, the button editor and the button map leave out what the Smart Pro does not have.
+It has the Brick's chip; on it the LCD's smoothing also takes time, and the heaviest firmwares can
+drop sound (`FM1_MHZ=180` in `FM-1.sh` runs the FM-1 slower and can help). MIDI and the MIDI view
+work the same way; how to cable a controller to it has not been tried yet
+([docs/midi.md](../docs/midi.md)).
+
 ### The slider: PLAY or NAVIGATE
 
 The slider on the Pro switches what "nothing held" means. Up is PLAY (the table above). Down is
@@ -97,8 +117,8 @@ face buttons play the scale until R2 is tapped again (back to NAVIGATE).
 | Help | every layer on a picture of the Brick (left/right pages through the layers) |
 | Customize buttons | the editor (below) |
 | Mode | PLAY or NAVIGATE (the slider's job on a Pro) |
-| View | the screen with the controls, or the FM-1's screen alone |
-| Latency | Balanced (as the port always ran), Stable (twice the buffer, for firmwares that click) or Fast (about 25 ms less delay; it may click) |
+| View | the screen with the controls, the FM-1's screen alone, or the MIDI view (below) |
+| Latency | Balanced (as the port always ran), Stable (twice the buffer and the lead, for firmwares that click: Baud Girl FM-1+VA v102 is one, and Stable takes its clicks away) or Fast (about 25 ms less delay; it may click) |
 | Sound | Brick, USB DAC, or Brick + USB DAC |
 | Back to the firmwares | saved first |
 | Quit FM-1 | saved first |
@@ -114,18 +134,29 @@ same as on the Brick). "Brick + USB DAC" plays through both: the Brick's output 
 same samples to the DAC (when the two clocks drift apart, a little sound is left out on the DAC,
 or it starts again with a moment of silence). The DAC is the audio device whose name says USB;
 `FM1_AUDIO_DEVICE=<part of a name>` picks another, and `FM1_AUDIO_OUT=brick|usb|both` overrides
-the menu. With no DAC every choice plays on the Brick. The Brick Pro has two USB-C ports, so a DAC
-can be in one while the other carries the USB link to a computer (below).
+the menu. With no DAC every choice plays on the Brick. The Brick Pro has two USB-C ports: the DAC
+goes in the one on the back, while the lower one carries the USB link to a computer (below). A MIDI
+controller also goes in the back port, so a DAC and a controller need a USB hub there (not tried).
 
 SELECT no longer leaves the firmware. Leave with F1 or with the port menu.
 
-**USB MIDI keyboard.** Its notes play the panel's keys (F3 is MIDI note 53; notes outside F3..G5
-are moved by octaves). Everything else it sends goes to the firmware's MIDI IN.
+**USB MIDI keyboard or controller, or a real FM-1.** Plugged into the Brick (on a Brick Pro, the
+USB-C port on the back), its notes play the panel's keys with their velocity, its knobs (CCs) turn
+the FM-1's knobs as `fm1/midi.ini` says, program changes turn PRESETS, and the rest goes to the
+firmware's MIDI IN. An FM-1 running [CTL-1](https://github.com/charlesvestal/fm1-ctl) works out of
+the box. While a controller is plugged in, the play screen shows the **MIDI view**: the FM-1's
+screen as big as it fits and, in place of the on-screen buttons, the knobs with their CCs, the
+latest messages and the held keys. View in the port menu cycles it with the other two views.
+Cabling, the CTL-1 setup, `midi.ini` and what to look for when it does not work:
+[docs/midi.md](../docs/midi.md).
 
 **The Brick as a MIDI instrument for a computer.** While FM-1 runs, `FM-1.sh` also makes the Brick
-a USB MIDI device (Linux's USB MIDI gadget). Plugged into a computer with a USB-C data cable, it
+a USB MIDI device (Linux's USB MIDI gadget). Plugged into a computer with a USB-C data cable (on a
+Brick Pro, the lower USB-C port, the one it charges from), it
 shows up there as "FM-1 Brick", and what a DAW or a keyboard on the computer plays reaches the
-firmware as a USB MIDI keyboard's would. The sound stays on the Brick. The device is taken away
+firmware's keys as a USB MIDI keyboard's notes would; its CCs and program changes go to the
+firmware's MIDI IN (`midi.ini` is for controllers plugged into the Brick, and the computer does
+not bring up the MIDI view). The sound stays on the Brick. The device is taken away
 again when FM-1 ends. `FM1_USB_MIDI=0` leaves it off. Status (2026-12-16, Brick Pro and a Mac): the Mac
 lists "FM-1 Brick" as a MIDI destination, notes sent from it arrive byte for byte, and the port
 reads them while SHRUB runs (1.00x real time, 0 missed). Started from KNULLI's Ports menu with the

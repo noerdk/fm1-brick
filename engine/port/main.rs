@@ -28,10 +28,60 @@ const LCD: u32 = 240;
 /// The screen in logical pixels (the Brick's own 1024x768): while a firmware runs, the LCD at 3.2x
 /// on the left (as before, when the logical size was 320x240) and a column for the controls right
 /// of it; the picker uses all of it.
-const SCREEN_W: u32 = 1024;
-const SCREEN_H: u32 = 768;
-const LCD_PX: u32 = 768;
-const SIDE_W: u32 = SCREEN_W - LCD_PX;
+/// On the Smart Pro (1280x720, `dev`): the LCD at exactly 3x, the full height, in the middle, and
+/// 280 px of controls each side of it.
+fn screen_w() -> u32 {
+    if dev::smart_pro() { 1280 } else { 1024 }
+}
+fn screen_h() -> u32 {
+    if dev::smart_pro() { 720 } else { 768 }
+}
+fn lcd_px() -> u32 {
+    if dev::smart_pro() { 720 } else { 768 }
+}
+/// The controls' column: right of the LCD on the Brick, each side of it on the Smart Pro.
+fn side_w() -> u32 {
+    if dev::smart_pro() { (screen_w() - lcd_px()) / 2 } else { screen_w() - lcd_px() }
+}
+
+/// `brick` on the Brick, `smart` on the Smart Pro (`dev`): the layouts' numbers.
+fn by_dev<T>(brick: T, smart: T) -> T {
+    if dev::smart_pro() { smart } else { brick }
+}
+
+/// The handheld the port runs on: the Brick (and Brick Pro, 1024x768) or the TrimUI Smart Pro
+/// (1280x720). Chosen once at the start, before anything is drawn or read from the buttons; the
+/// Smart Pro's layout, LCD smoothing and buttons are nullband's fork (github.com/nullband/fm1-smart-pro).
+mod dev {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static SMART_PRO: AtomicBool = AtomicBool::new(false);
+
+    pub fn smart_pro() -> bool {
+        SMART_PRO.load(Ordering::Relaxed)
+    }
+
+    /// The device's name where the port shows it (the sound output, the help).
+    pub fn name() -> &'static str {
+        if smart_pro() { "Smart Pro" } else { "Brick" }
+    }
+
+    /// FM1_DEVICE=smartpro or brick if set, else from the display: 16:9 (1280x720) is the Smart
+    /// Pro, anything else the Brick. `display` is None where there is none (FM1_RENDER).
+    pub fn choose(display: Option<(i32, i32)>) {
+        let set = std::env::var("FM1_DEVICE").unwrap_or_default().to_ascii_lowercase().replace([' ', '-', '_'], "");
+        let (smart, why) = match set.as_str() {
+            "smartpro" => (true, "FM1_DEVICE".to_string()),
+            "brick" | "brickpro" => (false, "FM1_DEVICE".to_string()),
+            _ => match display {
+                Some((w, h)) => ((w * 9 == h * 16 || h * 9 == w * 16) && w > 0, format!("display {w}x{h}")),
+                None => (false, "no display".to_string()),
+            },
+        };
+        SMART_PRO.store(smart, Ordering::Relaxed);
+        eprintln!("Device: {} ({why})", name());
+    }
+}
 
 /// (u4) fm1/ui.ini: the port's own settings, `key = value` a line (the coach hint, the view, the
 /// latency).
@@ -68,6 +118,7 @@ fn main() -> Result<(), String> {
     // FM1_RENDER=<folder>: the UI's pictures for the documentation, drawn without SDL and
     // without a firmware (`render_demo`), then quit
     if let Some(out) = std::env::var_os("FM1_RENDER") {
+        dev::choose(None);
         return render_demo(Path::new(&out));
     }
     // (M2) the new engine's universal switches, before any thread reads them
@@ -76,6 +127,7 @@ fn main() -> Result<(), String> {
     keep_off_emulator_cpus();
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
+    dev::choose(video.desktop_display_mode(0).ok().map(|m| (m.w, m.h)));
     let audio = sdl.audio()?;
     let controllers = sdl.game_controller()?;
     let mut pads: Vec<GameController> = (0..controllers.num_joysticks()?)
@@ -90,7 +142,7 @@ fn main() -> Result<(), String> {
     evin::start(&dir);
     leds::init();
 
-    let mut window = video.window("FM-1", 1024, 768);
+    let mut window = video.window("FM-1", screen_w(), screen_h());
     if std::env::var_os("FM1_WINDOWED").is_none() {
         window.fullscreen_desktop();
     }
@@ -101,7 +153,7 @@ fn main() -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
     canvas
-        .set_logical_size(SCREEN_W, SCREEN_H)
+        .set_logical_size(screen_w(), screen_h())
         .map_err(|error| error.to_string())?;
     eprintln!("Picker ready. Renderer: {}", canvas.info().name);
     let creator = canvas.texture_creator();
@@ -171,6 +223,12 @@ fn main() -> Result<(), String> {
         let _ = evin::drain();
         picker.poll();
         menu.poll(&mut picker);
+        // (a firmware copied into the folder, replaced or deleted while the picker is shown;
+        // not while a panel about one entry is open)
+        if matches!(act, Act::None) && matches!(menu.view, View::List) && picker.watch(false) {
+            menu.regroup(&picker, true);
+            menu.notice = "The firmware folder changed: listed again.".into();
+        }
         if matches!(act, Act::None) {
             act = menu.tick(&picker, Instant::now());
         }
@@ -192,10 +250,17 @@ fn main() -> Result<(), String> {
                         format!("{name} does not run: {error}")
                     }
                 };
-                // back in the picker: boot the firmwares again behind it (the one just
-                // left from the save `play` wrote)
+                // back in the picker: the folder again if it changed meanwhile (a new build
+                // copied in), then boot the firmwares again behind it (the one just left from
+                // the save `play` wrote)
+                let played = picker.packages.get(index).cloned();
+                let index = if picker.watch(true) { played.and_then(|p| picker.packages.iter().position(|q| *q == p)).unwrap_or(0) } else { index };
                 picker.start_preboots();
-                menu.after_play(&picker, index);
+                if picker.locals.is_empty() {
+                    menu.regroup(&picker, true);
+                } else {
+                    menu.after_play(&picker, index);
+                }
                 loop_start = Instant::now();
             }
         }
@@ -277,6 +342,26 @@ struct Picker<'a> {
     audio: &'a sdl2::AudioSubsystem,
     pre: Preboots,
     padin: PadIn,
+    /// the firmware folder as last listed (each package, its size and time): a file copied in,
+    /// replaced or deleted while the port runs is noticed (`watch`)
+    seen: Vec<Stat>,
+    /// a change seen in the folder and since when; listed once it holds still (a copy going on)
+    change: Option<(Vec<Stat>, Instant)>,
+    /// when the folder was last looked at
+    looked: Instant,
+}
+
+/// A package in the firmware folder: its path, size and time.
+type Stat = (PathBuf, u64, Option<std::time::SystemTime>);
+
+/// The firmware folder's packages as `packages` lists them, each with its size and time.
+fn stat_packages(dir: &Path) -> Option<Vec<Stat>> {
+    let list = packages(dir).ok()?;
+    Some(list.into_iter().map(|path| {
+        let meta = fs::metadata(&path).ok();
+        let size = meta.as_ref().map_or(0, |m| m.len());
+        (path, size, meta.and_then(|m| m.modified().ok()))
+    }).collect())
 }
 
 impl<'a> Picker<'a> {
@@ -296,7 +381,11 @@ impl<'a> Picker<'a> {
             hub_seen: 0,
             audio,
             padin: PadIn::default(),
+            seen: Vec::new(),
+            change: None,
+            looked: Instant::now(),
         };
+        picker.seen = stat_packages(&picker.fw_dir).unwrap_or_default();
         picker.describe();
         Ok(picker)
     }
@@ -373,13 +462,54 @@ impl<'a> Picker<'a> {
         }
     }
 
-    /// The local folder changed (a download, a delete): list it again. A machine booted behind
-    /// the picker stays with its package; one whose package is gone is dropped.
+    /// The local folder changed (a download, a delete, a file copied in): list it again. A
+    /// machine booted behind the picker stays with its package; one whose package is gone, or
+    /// was replaced by another file of the same name, is dropped.
     fn rescan(&mut self) {
-        let Ok(new) = packages(&self.fw_dir) else { return };
-        self.pre.relist(&self.packages, &new);
+        let Some(now) = stat_packages(&self.fw_dir) else { return };
+        let new: Vec<PathBuf> = now.iter().map(|s| s.0.clone()).collect();
+        // (a package replaced in place is "gone" for the machines: no path matches it)
+        let old: Vec<PathBuf> = self.packages.iter().map(|path| {
+            let before = self.seen.iter().find(|s| s.0 == *path);
+            let after = now.iter().find(|s| s.0 == *path);
+            match (before, after) {
+                (Some(b), Some(a)) if b != a => PathBuf::new(),
+                _ => path.clone(),
+            }
+        }).collect();
+        self.pre.relist(&old, &new);
         self.packages = new;
+        (self.seen, self.change) = (now, None);
         self.describe();
+    }
+
+    /// (While the picker is shown, every 2 s) whether the firmware folder changed and has held
+    /// still for 2 s since; if so it is listed again (`rescan`) and this says true. `now`: list
+    /// it again at once if it changed at all (back from a firmware).
+    fn watch(&mut self, at_once: bool) -> bool {
+        if !at_once && self.looked.elapsed() < Duration::from_secs(2) {
+            return false;
+        }
+        self.looked = Instant::now();
+        let Some(now) = stat_packages(&self.fw_dir) else { return false };
+        if now == self.seen {
+            self.change = None;
+            return false;
+        }
+        let still = match &self.change {
+            Some((list, since)) => *list == now && since.elapsed() >= Duration::from_secs(2),
+            None => false,
+        };
+        if !(at_once || still) {
+            if self.change.as_ref().is_none_or(|(list, _)| *list != now) {
+                self.change = Some((now, Instant::now()));
+            }
+            return false;
+        }
+        let (before, after) = (self.packages.len(), now.len());
+        eprintln!("Firmware folder changed: {before} packages before, {after} now; listed again");
+        self.rescan();
+        true
     }
 
     fn start_preboots(&mut self) {
@@ -1691,7 +1821,9 @@ enum Act {
 const SLIDE: Duration = Duration::from_millis(180);
 const FLIP: Duration = Duration::from_millis(220);
 const ZOOM: Duration = Duration::from_millis(200);
-const HUB_COLS: usize = 4;
+fn hub_cols() -> usize {
+    if dev::smart_pro() { 5 } else { 4 }
+}
 const SORTS: [&str; 3] = ["Most installed", "Newest", "By name"];
 
 fn ease(t: f32) -> f32 {
@@ -2070,8 +2202,8 @@ impl Menu {
         match pad {
             Pad::Left => self.hsel = self.hsel.saturating_sub(1),
             Pad::Right => self.hsel = (self.hsel + 1).min(len.saturating_sub(1)),
-            Pad::Up => self.hsel = self.hsel.saturating_sub(HUB_COLS),
-            Pad::Down => self.hsel = (self.hsel + HUB_COLS).min(len.saturating_sub(1)),
+            Pad::Up => self.hsel = self.hsel.saturating_sub(hub_cols()),
+            Pad::Down => self.hsel = (self.hsel + hub_cols()).min(len.saturating_sub(1)),
             Pad::B => {
                 if picker.hub.view().download.is_some() {
                     picker.hub.cancel();
@@ -2296,8 +2428,8 @@ enum Hint {
 }
 
 fn hints(s: &mut Surf, y: i32, items: &[(Hint, &str)]) {
-    s.rect(0, y, SCREEN_W as i32, SCREEN_H as i32 - y, hc::PANEL);
-    s.rect(0, y, SCREEN_W as i32, 1, hc::LINE);
+    s.rect(0, y, screen_w() as i32, screen_h() as i32 - y, hc::PANEL);
+    s.rect(0, y, screen_w() as i32, 1, hc::LINE);
     let cy = y + 30;
     let mut x = 26;
     for (hint, word) in items {
@@ -2471,11 +2603,19 @@ const SMALL_H: u32 = 255;
 const SMALL_ART: i32 = 130;
 const PANEL_W: u32 = 760;
 const PANEL_H: u32 = 520;
-const CENTRE_Y: i32 = 324;
-const GRID_Y: [i32; 2] = [106, 379];
+fn centre_y() -> i32 {
+    if dev::smart_pro() { 310 } else { 324 }
+}
+fn grid_y() -> [i32; 2] {
+    if dev::smart_pro() { [96, 361] } else { [106, 379] }
+}
 /// the strip under the cards (version pills, dots, the notice)
-const STRIP_Y: i32 = 576;
-const STRIP_H: i32 = 132;
+fn strip_y() -> i32 {
+    if dev::smart_pro() { 562 } else { 576 }
+}
+fn strip_h() -> i32 {
+    if dev::smart_pro() { 102 } else { 132 }
+}
 
 /// A texture drawn from a `Surf`, and what it was drawn from.
 struct Tex<'r> {
@@ -2802,25 +2942,27 @@ impl<'r> Gallery<'r> {
             _ => None,
         };
         let downloading = hub.download.is_some();
-        let w = SCREEN_W as i32;
+        let w = screen_w() as i32;
         // the header and footer (and HUB's fixed lines): change with the tab and states
         let sig = hash_of(&[&(menu.tab as u8), &menu.groups.is_empty(), &booting, &picker.packages.len(), &hub.busy, &hub.offline, &hub.age.map(|a| a / 3600), &menu.sort, &menu.rows.len(), &downloading, &(hub.offline && menu.notice.is_empty()).then(|| hub.status.clone())]);
         if !self.chrome.as_ref().is_some_and(|c| c.sig == sig) {
             let t0 = diag::thread_cpu_ns();
-            let mut s = Surf::clear_new(SCREEN_W as usize, SCREEN_H as usize);
-            s.txt(28, 22, gfx::PX24, hc::FG, "FM-1");
-            let mut x = 150;
+            let mut s = Surf::clear_new(screen_w() as usize, screen_h() as usize);
+            // (the Smart Pro: Barlow for the pixel capitals)
+            let (title, tab_font) = by_dev((gfx::PX24, gfx::PX16), (gfx::B34, gfx::B22));
+            s.txt(28, by_dev(22, 16), title, hc::FG, "FM-1");
+            let mut x = by_dev(150, 130);
             for (label, tab) in [("LOCAL", Tab::Local), ("HUB", Tab::Hub)] {
                 let on = tab == menu.tab;
                 // (the hub's tabs: pixel capitals, the chosen one in cyan)
-                let pw = gfx::tw(gfx::PX16, label) + 24;
+                let pw = gfx::tw(tab_font, label) + 24;
                 if on {
                     s.rrect(x, 22, pw, 30, 15, hc::CYAN, 255);
                 } else {
                     s.rrect(x, 22, pw, 30, 15, hc::LINE, 255);
                     s.rrect(x + 1, 23, pw - 2, 28, 14, hc::PANEL2, 255);
                 }
-                s.txt(x + 12, 29, gfx::PX16, if on { hc::BG } else { hc::DIM }, label);
+                s.txt(x + 12, by_dev(29, 37 - gfx::line_h(tab_font) / 2), tab_font, if on { hc::BG } else { hc::DIM }, label);
                 x += pw + 10;
             }
             x = keycap(&mut s, x + 6, 36, "L1");
@@ -2839,16 +2981,16 @@ impl<'r> Gallery<'r> {
                     if menu.groups.is_empty() {
                         // no firmware yet: one card that says where they come from
                         let (cw, ch) = (CARD_W as i32 + 120, 220);
-                        let (x0, y0) = ((w - cw) / 2, CENTRE_Y - ch / 2);
+                        let (x0, y0) = ((w - cw) / 2, centre_y() - ch / 2);
                         s.rrect(x0, y0, cw, ch, 14, hc::LINE, 255);
                         s.rrect(x0 + 1, y0 + 1, cw - 2, ch - 2, 13, hc::PANEL, 255);
                         s.rect(x0 + 14, y0 + 1, cw - 28, 4, hc::CYAN);
-                        s.txt(x0 + 28, y0 + 34, gfx::PX24, hc::FG, "NO FIRMWARE YET");
+                        s.txt(x0 + 28, y0 + 34, title, hc::FG, "NO FIRMWARE YET");
                         for (i, line) in gfx::wrap_px(gfx::S20, "Copy .fwsc files into fm1/firmware/ on the SD card, or press R1 for the HUB: The Firmware Hub's list of FM-1 firmwares to download.", cw - 56, 6).iter().enumerate() {
                             s.txt(x0 + 28, y0 + 86 + 28 * i as i32, gfx::S20, gfx::DIM, line);
                         }
                     }
-                    hints(&mut s, 708, &[(Hint::Face(FACE_A), "Play"), (Hint::Pad, "Browse"), (Hint::Face(FACE_Y), "Info"), (Hint::Face(FACE_X), "Delete"), (Hint::Key("R1"), "Hub"), (Hint::Face(FACE_B), "Exit")]);
+                    hints(&mut s, by_dev(708, 664), &[(Hint::Face(FACE_A), "Play"), (Hint::Pad, "Browse"), (Hint::Face(FACE_Y), "Info"), (Hint::Face(FACE_X), "Delete"), (Hint::Key("R1"), "Hub"), (Hint::Face(FACE_B), "Exit")]);
                 }
                 Tab::Hub => {
                     let (text, c) = if hub.busy {
@@ -2867,23 +3009,28 @@ impl<'r> Gallery<'r> {
                         let pw = gfx::tw(gfx::S20, &text) + gfx::tw(gfx::S20, "OFFLINE") + 18 + 12;
                         pill(&mut s, w - 28 - pw, 26, gfx::S20, "OFFLINE", hc::RED, hc::BG);
                     }
-                    let x = s.txt(34, 76, gfx::S20, gfx::FG, SORTS[menu.sort as usize]);
-                    let x = icon(&mut s, x + 14, 88, Some(FACE_X));
-                    s.txt(x, 76, gfx::S16, gfx::DIM, "sort");
+                    let (sx, sy) = by_dev((34, 76), (42, 62));
+                    let x = s.txt(sx, sy, gfx::S20, gfx::FG, SORTS[menu.sort as usize]);
+                    let x = icon(&mut s, x + 14, sy + 12, Some(FACE_X));
+                    s.txt(x, by_dev(76, 64), gfx::S16, gfx::DIM, "sort");
                     if !menu.rows.is_empty() {
-                        right(&mut s, 78, gfx::S16, gfx::DIM, &format!("{} FM-1 firmwares", menu.rows.len()));
+                        right(&mut s, by_dev(78, 64), gfx::S16, gfx::DIM, &format!("{} FM-1 firmwares", menu.rows.len()));
                     } else {
-                        s.txt(34, 200, gfx::PX24, hc::FG, "NO HUB LIST YET");
+                        s.txt(34, 200, title, hc::FG, "NO HUB LIST YET");
                         for (i, line) in gfx::wrap_px(gfx::S20, &format!("START reads it from The Firmware Hub (needs Wi-Fi). {}", hub.status), w - 80, 4).iter().enumerate() {
                             s.txt(34, 244 + 26 * i as i32, gfx::S20, gfx::DIM, line);
                         }
                     }
                     // (the hub's rule: its name and address where the list is shown, the licence,
                     // and what was changed)
-                    s.txt(34, 640, gfx::S16, gfx::DIM, "Firmware list: The Firmware Hub - https://thefirmwarehub.com \u{b7} licence CC BY 4.0");
-                    s.txt(34, 660, gfx::S16, gfx::DIM, "Changed here: FM-1 firmwares only, texts cut to fit.");
+                    if dev::smart_pro() {
+                        s.txt(42, 622, gfx::S16, gfx::DIM, "Firmware list: The Firmware Hub - https://thefirmwarehub.com \u{b7} licence CC BY 4.0 \u{b7} Changed here: FM-1 firmwares only, texts cut to fit.");
+                    } else {
+                        s.txt(34, 640, gfx::S16, gfx::DIM, "Firmware list: The Firmware Hub - https://thefirmwarehub.com \u{b7} licence CC BY 4.0");
+                        s.txt(34, 660, gfx::S16, gfx::DIM, "Changed here: FM-1 firmwares only, texts cut to fit.");
+                    }
                     let back = if downloading { "Cancel" } else { "Back" };
-                    hints(&mut s, 708, &[(Hint::Face(FACE_A), "Download"), (Hint::Pad, "Move"), (Hint::Face(FACE_Y), "Info"), (Hint::Face(FACE_X), "Sort"), (Hint::Key("START"), "Read list"), (Hint::Face(FACE_B), back)]);
+                    hints(&mut s, by_dev(708, 664), &[(Hint::Face(FACE_A), "Download"), (Hint::Pad, "Move"), (Hint::Face(FACE_Y), "Info"), (Hint::Face(FACE_X), "Sort"), (Hint::Key("START"), "Read list"), (Hint::Face(FACE_B), back)]);
                 }
             }
             let old = self.chrome.take();
@@ -2895,8 +3042,10 @@ impl<'r> Gallery<'r> {
         let sig = hash_of(&[&(menu.tab as u8), &menu.fam, &menu.ver.get(menu.fam), &menu.groups.len(), &versions, &menu.notice, &waiting, &hub.offline]);
         if !self.strip.as_ref().is_some_and(|c| c.sig == sig) {
             let t0 = diag::thread_cpu_ns();
-            let mut s = Surf::clear_new(SCREEN_W as usize, STRIP_H as usize);
-            let y0 = STRIP_Y;
+            let mut s = Surf::clear_new(screen_w() as usize, strip_h() as usize);
+            // (the Brick's numbers are screen rows: less where the Brick's strip starts; the
+            // pills and the version head are as high in the Smart Pro's)
+            let y0 = 576;
             match menu.tab {
                 Tab::Local => {
                     if !versions.is_empty() {
@@ -2929,7 +3078,7 @@ impl<'r> Gallery<'r> {
                     if n > 1 {
                         let x0 = w / 2 - (n.min(24) as i32 * 22) / 2;
                         for i in 0..n.min(24) {
-                            s.dot((x0 + 11 + 22 * i as i32) as f32, (638 - y0) as f32, if i == menu.fam { 6.0 } else { 4.5 }, if i == menu.fam { hc::CYAN } else { hc::OFF }, 255);
+                            s.dot((x0 + 11 + 22 * i as i32) as f32, by_dev(638 - y0, 50) as f32, if i == menu.fam { 6.0 } else { 4.5 }, if i == menu.fam { hc::CYAN } else { hc::OFF }, 255);
                         }
                     }
                     let notice = match &waiting {
@@ -2937,7 +3086,7 @@ impl<'r> Gallery<'r> {
                         None => menu.notice.clone(),
                     };
                     for (i, line) in gfx::wrap_px(gfx::S20, &notice, w - 80, 2).iter().enumerate() {
-                        s.txt((w - gfx::tw(gfx::S20, line)) / 2, 656 - y0 + 22 * i as i32, gfx::S20, hc::WARN, line);
+                        s.txt((w - gfx::tw(gfx::S20, line)) / 2, by_dev(656 - y0 + 22 * i as i32, 60 + 21 * i as i32), gfx::S20, hc::WARN, line);
                     }
                 }
                 Tab::Hub => {
@@ -2945,7 +3094,7 @@ impl<'r> Gallery<'r> {
                     if notice.is_empty() && hub.offline {
                         notice = hub.status.clone();
                     }
-                    s.txt(34, 682 - y0, gfx::S16, gfx::AMBER, &gfx::fit_px(gfx::S16, &notice, w - 68));
+                    s.txt(by_dev(34, 42), by_dev(682 - y0, 81), gfx::S16, gfx::AMBER, &gfx::fit_px(gfx::S16, &notice, w - 68));
                 }
             }
             let old = self.strip.take();
@@ -3007,12 +3156,13 @@ impl<'r> Gallery<'r> {
         match &menu.view {
             View::List | View::Waiting { .. } => return Ok(None),
             View::Coach => {
-                title = "Playing the FM-1 on the Brick".into();
+                title = format!("Playing the FM-1 on the {}", dev::name());
                 for (key, text) in [
                     ("L2", "Hold it for the FM-1's function buttons: Y X B A are EDIT ENV FX LFO, L1 R1 ARP SEQ, START REC, SELECT SAVE. A button stays down while you hold it, even after L2 is let go."),
                     ("R2", "Hold it for the knobs: the face buttons pick KNOB1-4, up/down turns. R2 while holding a function button latches it; a tap on L2 lets go of all latches."),
                     ("MENU", "The port menu: help, change buttons, play/navigate, back to the firmwares, quit. If MENU does not reach the port: L2+R2+START."),
-                    ("F1", "Back to the firmwares, saved first. F2 latches the function button you hold."),
+                    // (the Smart Pro has no F1 or F2)
+                    by_dev(("F1", "Back to the firmwares, saved first. F2 latches the function button you hold."), ("STICKS", "The left stick turns KNOB1 (up/down) and KNOB2 (left/right), the right stick KNOB3 and KNOB4.")),
                 ] {
                     for (i, line) in gfx::wrap_px(gfx::S20, text, PANEL_W as i32 - 200, 4).into_iter().enumerate() {
                         rows.push((FG, format!("{}\t{line}", if i == 0 { key } else { "" })));
@@ -3214,21 +3364,24 @@ impl<'r> Gallery<'r> {
                 for g in order {
                     let k = g as f32 - place;
                     let near = k.abs().min(1.0);
-                    let x = if k.abs() <= 1.0 { 512.0 + k * 330.0 } else { k.signum() * (330.0 + (k.abs() - 1.0) * 270.0) + 512.0 };
+                    let mid = screen_w() as f32 / 2.0;
+                    let x = if k.abs() <= 1.0 { mid + k * 330.0 } else { k.signum() * (330.0 + (k.abs() - 1.0) * 270.0) + mid };
                     let scale = 1.0 - 0.22 * near;
                     let members = &menu.groups[g];
                     let v = menu.ver.get(g).copied().unwrap_or(0).min(members.len() - 1);
                     let key = self.local_card(picker, members[v], members.len())?;
                     let (mut w, mut h) = (CARD_W as f32 * scale, CARD_H as f32 * scale);
-                    let (mut cx, mut cy) = (x, CENTRE_Y as f32);
+                    let (mut cx, mut cy) = (x, centre_y() as f32);
                     let mut alpha = (255.0 - 120.0 * near) as u8;
                     if g == menu.fam {
                         let l = &picker.locals[members[v]];
                         tint = Some(accent(l.hub.as_deref(), &Art::of(&family_key(&l.name, l.hub.as_deref()), "")));
                         if let Some(z) = zoom {
-                            // into the LCD's place (the left 768 x 768)
-                            (cx, cy) = (cx + (384.0 - cx) * z, cy + (384.0 - cy) * z);
-                            (w, h) = (w + (768.0 - w) * z, h + (768.0 - h) * z);
+                            // into the LCD's place (the left 768 x 768; the Smart Pro: 720 x 720 in
+                            // the middle)
+                            let (lx, ly, side) = by_dev((384.0, 384.0, 768.0), (640.0, 360.0, 720.0));
+                            (cx, cy) = (cx + (lx - cx) * z, cy + (ly - cy) * z);
+                            (w, h) = (w + (side - w) * z, h + (side - h) * z);
                         }
                         if matches!(menu.view, View::Info | View::Delete | View::DeleteSave { .. }) {
                             if flip >= 0.5 {
@@ -3261,14 +3414,14 @@ impl<'r> Gallery<'r> {
                 }
             }
             Tab::Hub => {
-                let row = menu.hsel / HUB_COLS;
-                let first = row.saturating_sub(1) * HUB_COLS;
+                let row = menu.hsel / hub_cols();
+                let first = row.saturating_sub(1) * hub_cols();
                 let dl = hub.download.clone();
-                for (slot, at) in (first..(first + 2 * HUB_COLS).min(menu.rows.len())).enumerate() {
+                for (slot, at) in (first..(first + 2 * hub_cols()).min(menu.rows.len())).enumerate() {
                     let e = menu.rows[at].clone();
                     let progress = dl.as_ref().filter(|d| d.0 == format!("{} {}", e.name, e.version)).map(|d| (d.1, d.2));
                     let key = self.hub_card(picker, &e, progress)?;
-                    let (x, y) = (34 + (slot % HUB_COLS) as i32 * 244, GRID_Y[slot / HUB_COLS]);
+                    let (x, y) = (by_dev(34, 42) + (slot % hub_cols()) as i32 * 244, grid_y()[slot / hub_cols()]);
                     let r = Rect::new(x, y, SMALL_W, SMALL_H);
                     if at == menu.hsel {
                         frame_at = Some((Rect::new(x - 4, y - 4, SMALL_W + 8, SMALL_H + 8), false));
@@ -3277,7 +3430,7 @@ impl<'r> Gallery<'r> {
                     shown.push((key, r, 255));
                 }
                 // (the next row's pictures asked for now, so they are there when it is reached)
-                for at in (first + 2 * HUB_COLS)..(first + 3 * HUB_COLS).min(menu.rows.len()) {
+                for at in (first + 2 * hub_cols())..(first + 3 * hub_cols()).min(menu.rows.len()) {
                     let _ = hub_pic(picker, &menu.rows[at]);
                 }
             }
@@ -3298,7 +3451,7 @@ impl<'r> Gallery<'r> {
         if let (Some(glow), Some(c)) = (self.glow.as_mut(), tint) {
             glow.set_color_mod(c[0], c[1], c[2]);
             glow.set_alpha_mod(40);
-            canvas.copy(glow, None, Rect::new(-160, -120, 1344, 900))?;
+            canvas.copy(glow, None, by_dev(Rect::new(-160, -120, 1344, 900), Rect::new(-200, -120, 1680, 900)))?;
         }
         for (key, r, a) in &shown {
             if key.is_empty() {
@@ -3329,16 +3482,16 @@ impl<'r> Gallery<'r> {
                 canvas.copy(&c.tex, None, None)?;
             }
             if let Some(c) = &self.strip {
-                canvas.copy(&c.tex, None, Rect::new(0, STRIP_Y, SCREEN_W, STRIP_H as u32))?;
+                canvas.copy(&c.tex, None, Rect::new(0, strip_y(), screen_w(), strip_h() as u32))?;
             }
         }
         if let (Some((pw, ph)), Some(p)) = (panel, self.panel.as_ref()) {
             let carry = matches!(menu.view, View::Carry { .. });
             let t = progress(menu.flip, FLIP, now);
-            let (cx, cy) = (512, if carry { 0 } else { CENTRE_Y });
+            let (cx, cy) = (screen_w() as i32 / 2, if carry { 0 } else { centre_y() });
             let r = if carry {
                 // a sheet that slides up over the card
-                let y = SCREEN_H as f32 - (ph as f32 + 100.0) * ease(t);
+                let y = screen_h() as f32 - (ph as f32 + 100.0) * ease(t);
                 Rect::new(cx - pw as i32 / 2, y as i32, pw, ph)
             } else if matches!(menu.view, View::Coach) {
                 Rect::new(cx - pw as i32 / 2, cy - ph as i32 / 2 + 20, pw, ph)
@@ -4248,6 +4401,8 @@ fn slot_of(pad: Pad) -> Option<usize> {
 /// (u1) A slot shown on this device: the sticks' and L3/R3 on a Pro, F1/F2 where they were found.
 fn slot_shown(slot: usize) -> bool {
     match slot {
+        // (the Smart Pro: two sticks without a click, no F1/F2)
+        12..=15 if dev::smart_pro() => false,
         12 | 13 | STICK0.. => PRO.load(Ordering::Relaxed),
         14 | 15 => evin::KEYS.load(Ordering::Relaxed),
         _ => true,
@@ -4713,7 +4868,9 @@ enum Edit {
 }
 
 const EDIT_ROWS: [&str; 8] = ["Change a button", "Nothing held means", "PRESETS repeat", "R2 latches held buttons", "Stick dead zone", "Four notes start at", "Reset to default", "Done"];
-const CHOOSE_ROWS: usize = 22;
+fn choose_rows() -> usize {
+    if dev::smart_pro() { 21 } else { 22 }
+}
 
 /// (u1) What is over the screen while a firmware runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -4756,6 +4913,44 @@ struct Stick {
 /// (p5) That is the default `Profile`; a firmware's `.controls` file changes any slot of any
 /// layer (but L2, R2, MENU and L2+R2+START), and the editor writes it.
 /// FM1_CONTROLS=classic: the mapping before the layers (`classic`).
+/// (MIDI) What is around the FM-1's screen while a firmware runs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum LiveView {
+    /// the tiles, the status and the strip
+    Controls,
+    /// the FM-1's screen alone
+    Zoom,
+    /// the FM-1's screen as big as it goes, and the MIDI controller's knobs, messages and keys
+    Midi,
+}
+
+impl LiveView {
+    fn next(self) -> LiveView {
+        match self {
+            LiveView::Controls => LiveView::Zoom,
+            LiveView::Zoom => LiveView::Midi,
+            LiveView::Midi => LiveView::Controls,
+        }
+    }
+
+    /// in ui.ini
+    fn key(self) -> &'static str {
+        match self {
+            LiveView::Controls => "controls",
+            LiveView::Zoom => "zoom",
+            LiveView::Midi => "midi",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            LiveView::Controls => "the screen with the controls",
+            LiveView::Zoom => "the FM-1's screen alone",
+            LiveView::Midi => "MIDI (the screen and the controller)",
+        }
+    }
+}
+
 struct Controls {
     classic: bool,
     held: u32,
@@ -4781,6 +4976,11 @@ struct Controls {
     r2_tap: Option<Instant>,
     /// (u4) the FM-1's screen alone, as big as it goes
     zoom: bool,
+    /// the MIDI view: the FM-1's screen as big as it goes beside what the MIDI controller does,
+    /// instead of the tiles and the strip; `midi_auto`: put there because a controller came
+    /// (and left again when it goes)
+    midi_view: bool,
+    midi_auto: bool,
     /// (u4) the FM-1's LEDs as last drawn (`leds_in`), in eighths
     led: [u8; 41],
     /// L2 went down alone and nothing was pressed since: let go soon, it lets every latch go
@@ -4845,6 +5045,8 @@ impl Controls {
             keys: STRIP_KEYS.load(Ordering::Relaxed),
             r2_tap: None,
             zoom: ui_get("view").is_some_and(|v| v == "zoom"),
+            midi_view: ui_get("view").is_some_and(|v| v == "midi"),
+            midi_auto: false,
             led: [0; 41],
             l2_tap: None,
             idle_since: None,
@@ -4911,9 +5113,69 @@ impl Controls {
     }
 
     fn set_zoom(&mut self, zoom: bool) {
-        (self.zoom, self.dirty) = (zoom, true);
-        ui_set("view", if zoom { "zoom" } else { "controls" });
-        eprintln!("Controls: {}", if zoom { "the FM-1's screen alone" } else { "the screen with the controls" });
+        self.set_view(if zoom { LiveView::Zoom } else { LiveView::Controls });
+    }
+
+    fn view(&self) -> LiveView {
+        if self.zoom {
+            LiveView::Zoom
+        } else if self.midi_view {
+            LiveView::Midi
+        } else {
+            LiveView::Controls
+        }
+    }
+
+    /// The view chosen (kept in ui.ini).
+    fn set_view(&mut self, view: LiveView) {
+        (self.zoom, self.midi_view, self.midi_auto, self.dirty) = (view == LiveView::Zoom, view == LiveView::Midi, false, true);
+        ui_set("view", view.key());
+        eprintln!("Controls: {}", view.name());
+    }
+
+    /// (MIDI) A controller came or went: the MIDI view while one is there, unless another view
+    /// was chosen for it (ui.ini `midi_view = off`: never by itself).
+    fn midi_connected(&mut self, connected: bool) {
+        if ui_get("midi_view").is_some_and(|v| v == "off") {
+            return;
+        }
+        if connected && self.view() == LiveView::Controls {
+            (self.midi_view, self.midi_auto, self.dirty) = (true, true, true);
+            eprintln!("Controls: the MIDI view (a controller is here)");
+        } else if !connected && self.midi_auto {
+            (self.midi_view, self.midi_auto, self.dirty) = (false, false, true);
+            eprintln!("Controls: the screen with the controls (the controller is gone)");
+        }
+    }
+
+    /// (MIDI) A knob turned or a button moved on the MIDI controller (`midi::take`).
+    fn midi(&mut self, c: midi::Ctl, out: &mut Vec<Action>) {
+        match c {
+            midi::Ctl::Enc(enc, clicks) => self.turn(enc, clicks, out),
+            midi::Ctl::Master(_) | midi::Ctl::MasterBy(_) => {
+                let value = match c {
+                    midi::Ctl::Master(v) => v.min(1023),
+                    midi::Ctl::MasterBy(d) => (self.master as i32 + d).clamp(0, 1023) as u16,
+                    _ => self.master,
+                };
+                if value != self.master {
+                    self.master = value;
+                    out.push(Action::Adc { ch: POT_ADC, value });
+                    self.soft = true;
+                }
+            }
+            midi::Ctl::Button(id, true) => {
+                if id == REC {
+                    self.rec = !self.rec;
+                }
+                self.press(id, out);
+                self.dirty = true;
+            }
+            midi::Ctl::Button(id, false) => {
+                self.release(id, out);
+                self.dirty = true;
+            }
+        }
     }
 
     fn press(&mut self, id: u8, out: &mut Vec<Action>) {
@@ -5309,7 +5571,7 @@ impl Controls {
                     0 => self.screen = Screen::Help(self.layer() as usize),
                     1 => self.open_editor(),
                     2 => self.set_mode(!self.navigate, "the port menu"),
-                    3 => self.set_zoom(!self.zoom),
+                    3 => self.set_view(self.view().next()),
                     4 => {
                         let next = Latency::load().next();
                         ui_set("latency", &next.name().to_lowercase());
@@ -5368,7 +5630,7 @@ impl Controls {
         let choices = bind_choices(slot >= STICK0);
         let sel = choices.iter().position(|(_, b)| *b == now).unwrap_or(0);
         self.edit_note = format!("{} in {}: choose what it does. A: take it, B: back.", SLOT_KEYS[slot], LAYER_TITLES[layer]);
-        self.screen = Screen::Edit(Edit::Choose { layer, slot, sel, top: sel.saturating_sub(CHOOSE_ROWS / 2) });
+        self.screen = Screen::Edit(Edit::Choose { layer, slot, sel, top: sel.saturating_sub(choose_rows() / 2) });
         self.dirty = true;
     }
 
@@ -5447,8 +5709,8 @@ impl Controls {
                 let sel = match pad {
                     Pad::Up => sel.saturating_sub(1),
                     Pad::Down => (sel + 1).min(last),
-                    Pad::L1 => sel.saturating_sub(CHOOSE_ROWS),
-                    Pad::R1 => (sel + CHOOSE_ROWS).min(last),
+                    Pad::L1 => sel.saturating_sub(choose_rows()),
+                    Pad::R1 => (sel + choose_rows()).min(last),
                     // (to the first of the group before or after)
                     Pad::Left => {
                         let mut i = sel;
@@ -5480,7 +5742,7 @@ impl Controls {
                     }
                     _ => sel,
                 };
-                let top = if sel < top { sel } else if sel >= top + CHOOSE_ROWS { sel + 1 - CHOOSE_ROWS } else { top };
+                let top = if sel < top { sel } else if sel >= top + choose_rows() { sel + 1 - choose_rows() } else { top };
                 Edit::Choose { layer, slot, sel, top }
             }
             Edit::ConfirmReset => match pad {
@@ -5553,16 +5815,24 @@ impl Controls {
     /// the 14 buttons as tiles, each with the Brick combination that presses it and its LED, a
     /// status under the LCD, and the strip along the bottom: the eight knobs (KNOBS) or the
     /// scale's eight notes (KEYS). The LCD itself is drawn over the gap at (256, 8), 512 square.
+    /// On the Smart Pro the LCD fills the middle, 720 square, with the tiles, the status and the
+    /// strip at both sides of it.
     /// (u4) Draws what changed since `keys` (one per part: the header, the 14 tiles, the
     /// status, the strip; all 0 draws everything) and returns the rectangles drawn.
     fn draw_chrome(&self, s: &mut Surf, keys: &mut [u64; CHROME_PARTS]) -> Vec<(i32, i32, i32, i32)> {
         use gfx::{tw, B22, B34, PX16, S16, S20};
         use std::hash::{Hash, Hasher};
+        let sp = dev::smart_pro();
         let mut drawn = Vec::new();
         if keys.iter().all(|&k| k == 0) {
             s.clear(hc::BG);
-            s.rect(12, 604, 1000, 1, hc::LINE);
-            drawn.push((0, 0, SCREEN_W as i32, SCREEN_H as i32));
+            if sp {
+                s.rect(12, 430, 256, 1, hc::LINE);
+                s.rect(1012, 430, 256, 1, hc::LINE);
+            } else {
+                s.rect(12, 604, 1000, 1, hc::LINE);
+            }
+            drawn.push((0, 0, screen_w() as i32, screen_h() as i32));
         }
         // whether part `i` (drawn from `what`) changed: then it is cleared to the background
         let mut changed = |s: &mut Surf, i: usize, what: &dyn Fn(&mut std::collections::hash_map::DefaultHasher), r: (i32, i32, i32, i32)| -> bool {
@@ -5591,10 +5861,14 @@ impl Controls {
         let rec = self.rec;
         let any_latched = self.latched != 0;
         let firmware = &self.file.firmware;
-        if changed(s, 0, &|h| (firmware, mode, rec, any_latched).hash(h), (0, 0, SCREEN_W as i32, 40)) {
-        s.txt(16, 14, PX16, hc::CYAN, "FM-1");
-        s.txt(92, 10, S16, hc::TEXT, &gfx::fit_px(S16, &self.file.firmware, 150));
-        let mut x = 788;
+        if changed(s, 0, &|h| (firmware, mode, rec, any_latched).hash(h), (0, 0, screen_w() as i32, 40)) {
+        if sp {
+            s.txt(16, 6, B22, hc::CYAN, "FM-1");
+        } else {
+            s.txt(16, 14, PX16, hc::CYAN, "FM-1");
+        }
+        s.txt(92, 10, S16, hc::TEXT, &gfx::fit_px(S16, &self.file.firmware, by_dev(150, 176)));
+        let mut x = by_dev(788, 1012);
         x = pill(s, x, 8, S16, mode, hc::PANEL2, mode_c) + 8;
         if self.rec {
             x = pill(s, x, 8, S16, "REC", hc::RED, hc::CHIP) + 8;
@@ -5606,9 +5880,9 @@ impl Controls {
         // the tiles: the FM-1's buttons, as its panel has them left and right of its screen
         const LEFT: [u8; 7] = [8, 9, 10, 11, 12, 13, 0];
         const RIGHT: [u8; 7] = [2, 3, 4, 5, 6, 7, 1];
-        for (col, ids) in [(12, LEFT), (776, RIGHT)] {
+        for (col, ids) in [(12, LEFT), (by_dev(776, 1012), RIGHT)] {
             for (row, &id) in ids.iter().enumerate() {
-                let (x, y, w, h) = (col, 42 + row as i32 * 80, 236, 70);
+                let (x, y, w, h) = if sp { (col, 42 + row as i32 * 55, 256, 49) } else { (col, 42 + row as i32 * 80, 236, 70) };
                 let held = self.down[id as usize] > 0;
                 let latched = self.latched >> id & 1 != 0;
                 let combo = self.combo(id);
@@ -5634,11 +5908,11 @@ impl Controls {
                     nx0 = x + 10 + pw;
                 }
                 let cx = nx0 + (x + w - 12 - nx0) / 2;
-                let ny = if label.is_some() { y + 8 } else { y + (h - gfx::line_h(B22)) / 2 };
+                let ny = if label.is_some() { y + by_dev(8, 3) } else { y + (h - gfx::line_h(B22)) / 2 };
                 center(s, cx, ny, B22, if dim { hc::DIM } else if name == "REC" { hc::RED } else { hc::FG }, name);
                 if let Some(l) = label {
                     let l = gfx::fit_px(S16, l, x + w - 12 - nx0);
-                    center(s, cx, y + 40, S16, hc::DIM, &l);
+                    center(s, cx, y + by_dev(40, 27), S16, hc::DIM, &l);
                 }
                 // its LED, as bright as the firmware lights it
                 let lit = led as f32 / 8.0;
@@ -5667,7 +5941,19 @@ impl Controls {
             ("hold L2: FUNCTION".to_string(), hc::DIM)
         };
         let key = (title, &what, right, layer == base, &line2.0, line2.1);
-        if changed(s, 15, &|h| key.hash(h), (256, 522, 512, 80)) {
+        if sp && changed(s, 15, &|h| key.hash(h), (0, 646, screen_w() as i32, screen_h() as i32 - 646)) {
+            // (left: the layer and what it does; right: how to change it)
+            s.txt(14, 650, S20, title_c, title);
+            for (i, line) in gfx::wrap_px(S16, &what, 254, 2).iter().enumerate() {
+                s.txt(14, 676 + 20 * i as i32, S16, hc::TEXT, line);
+            }
+            if layer == base {
+                s.txt(1014, 650, S20, hc::CYAN, right);
+            }
+            s.txt(1014, 676, S16, line2.1, &gfx::fit_px(S16, &line2.0, 254));
+            s.txt(1014, 696, S16, hc::DIM, "R2 SELECT: zoom   MENU: menu");
+        }
+        if !sp && changed(s, 15, &|h| key.hash(h), (256, 522, 512, 80)) {
         let x = s.txt(262, y1, S20, title_c, title) + 12;
         s.txt(x, y1 + 2, S16, hc::TEXT, &gfx::fit_px(S16, &what, 762 - x));
         if layer == base {
@@ -5680,8 +5966,39 @@ impl Controls {
         // the strip, a part per tile or knob (labels and slots change only in the editor,
         // which draws everything again); switching KEYS and KNOBS clears it all
         let strip = self.keys;
-        changed(s, 16, &|h| strip.hash(h), (0, 606, SCREEN_W as i32, SCREEN_H as i32 - 606));
-        if self.keys {
+        if sp {
+            changed(s, 16, &|h| strip.hash(h), (0, 432, screen_w() as i32, 214));
+        } else {
+            changed(s, 16, &|h| strip.hash(h), (0, 606, screen_w() as i32, screen_h() as i32 - 606));
+        }
+        // (the Smart Pro) a knob's cell of the strip: two by two on each side of the LCD, 126 x 104
+        let cell = |i: i32| (if i < 4 { 12 } else { 1012 } + i % 2 * 130, 436 + i % 4 / 2 * 105);
+        if self.keys && sp {
+            // the scale's eight notes, each where its button is on the Smart Pro: the D-pad's
+            // cross at the left, X over Y and A over B at the right
+            const WORDS: [(&str, i32, i32); 8] = [("UP", 77, 0), ("DOWN", 77, 2), ("LEFT", 12, 1), ("RIGHT", 142, 1), ("A", 1142, 1), ("B", 1077, 2), ("X", 1077, 0), ("Y", 1012, 1)];
+            let map = &self.prof.map[Layer::Scale as usize];
+            for (slot, &(word, x, row)) in WORDS.iter().enumerate() {
+                let (y, w, h) = (438 + row * 69, 126, 65);
+                let id = match map[slot] {
+                    Bind::Scale(i) => Some(self.scale_note(i as usize & 7)),
+                    _ => None,
+                };
+                let held = id.is_some_and(|id| self.down[id as usize] > 0);
+                if !changed(s, 17 + slot, &|h| (true, id, held).hash(h), (x, y, w, h)) {
+                    continue;
+                }
+                s.rrect(x, y, w, h, 10, if held { hc::CYAN } else { hc::LINE }, 255);
+                s.rrect(x + 2, y + 2, w - 4, h - 4, 9, if held { [110, 231, 214] } else { hc::PANEL }, 255);
+                let word_c = if held { hc::CHIP } else if slot < 4 { hc::OK } else { hc::WARN };
+                center(s, x + w / 2, y + 3, S16, word_c, word);
+                let ink = if held { hc::CHIP } else { hc::FG };
+                match id {
+                    Some(id) => center(s, x + w / 2, y + 20, B34, ink, &key_name(id - KEY0)),
+                    None => center(s, x + w / 2, y + 28, S20, ink, &gfx::fit_px(S20, &map[slot].short(), w - 12)),
+                }
+            }
+        } else if self.keys {
             // the scale's eight notes, as the D-pad and face buttons play them
             const WORDS: [&str; 8] = ["UP", "DOWN", "LEFT", "RIGHT", "A", "B", "X", "Y"];
             let map = &self.prof.map[Layer::Scale as usize];
@@ -5689,7 +6006,7 @@ impl Controls {
                 let (x, y, w, h) = (10 + i as i32 * 126, 614, 116, 146);
                 let id = self.scale_note(i as usize);
                 let held = self.down[id as usize] > 0;
-                if !changed(s, 17 + i as usize, &|h| (true, id, held).hash(h), (x - 5, 606, w + 10, SCREEN_H as i32 - 606)) {
+                if !changed(s, 17 + i as usize, &|h| (true, id, held).hash(h), (x - 5, 606, w + 10, screen_h() as i32 - 606)) {
                     continue;
                 }
                 let slot = (0..8).find(|&sl| map[sl] == Bind::Scale(i));
@@ -5710,11 +6027,14 @@ impl Controls {
         } else {
             // the eight knobs, the chosen one ringed
             for (i, (name, enc)) in KNOBS.iter().enumerate() {
-                let (cx, cy, r) = (64.0 + i as f32 * 128.0, 654.0, 34.0);
+                // (the Smart Pro: left SELECT PRESETS ALGORITHM MASTER, right KNOB1-4)
+                let (x, y) = cell(match i { 0..=2 => i as i32, 7 => 3, _ => i as i32 + 1 });
+                let (cx, cy, r) = if sp { (x as f32 + 63.0, y as f32 + 32.0, 28.0) } else { (64.0 + i as f32 * 128.0, 654.0, 34.0) };
                 let chosen = i == self.knob;
                 let turning = enc.filter(|e| (2..=5).contains(e)).is_some_and(|e| self.turned[e as usize - 2].1.is_some());
                 let at = enc.map_or(self.master as i32, |e| self.sent[e as usize]);
-                if !changed(s, 17 + i, &|h| (false, chosen, turning, at).hash(h), (i as i32 * 128, 606, 128, SCREEN_H as i32 - 606)) {
+                let r_part = if sp { (x, y, 126, 104) } else { (i as i32 * 128, 606, 128, screen_h() as i32 - 606) };
+                if !changed(s, 17 + i, &|h| (false, chosen, turning, at).hash(h), r_part) {
                     continue;
                 }
                 s.dot(cx, cy, r, hc::PANEL2, 255);
@@ -5732,9 +6052,9 @@ impl Controls {
                     "MASTER" => "Master".into(),
                     n => format!("Knob {}", &n[4..]),
                 };
-                center(s, cx as i32, 696, S20, if chosen { hc::CYAN } else { hc::FG }, &shown);
+                center(s, cx as i32, by_dev(696, y + 63), S20, if chosen { hc::CYAN } else { hc::FG }, &shown);
                 if let Some(l) = self.prof.label(name) {
-                    center(s, cx as i32, 726, S16, hc::DIM, &gfx::fit_px(S16, l, 122));
+                    center(s, cx as i32, by_dev(726, y + 85), S16, hc::DIM, &gfx::fit_px(S16, l, 122));
                 }
             }
         }
@@ -5742,8 +6062,142 @@ impl Controls {
     }
 
     /// (u1) The Brick drawn with what each button does in `layer` (the overlay, the help).
-    fn diagram(&self, s: &mut Surf, x0: i32, layer: Layer) {
+    /// (MIDI) Where the FM-1's screen goes.
+    fn lcd(&self) -> Rect {
+        if self.midi_view && !self.zoom && !dev::smart_pro() {
+            // (the Brick: as big as it goes, at the left; the column at the right)
+            Rect::new(0, 0, lcd_px(), lcd_px())
+        } else {
+            lcd_rect(self.zoom)
+        }
+    }
+
+    /// (MIDI) The MIDI view around the FM-1's screen: the controller and what it did, the
+    /// eight knobs with their CCs, its latest messages, and the keys it holds. On the Brick a
+    /// column of 256 right of the screen; on the Smart Pro the knobs at the left and the rest at
+    /// the right. Draws what changed since `keys` (all 0 draws everything) and returns the
+    /// rectangles drawn.
+    fn draw_midi(&self, s: &mut Surf, keys: &mut [u64; MIDI_PARTS]) -> Vec<(i32, i32, i32, i32)> {
+        use gfx::{tw, B22, S16, S20};
+        use std::hash::{Hash, Hasher};
+        let sp = dev::smart_pro();
+        let mut drawn = Vec::new();
+        if keys.iter().all(|&k| k == 0) {
+            s.clear(hc::BG);
+            drawn.push((0, 0, screen_w() as i32, screen_h() as i32));
+        }
+        let mut changed = |s: &mut Surf, i: usize, what: &dyn Fn(&mut std::collections::hash_map::DefaultHasher), r: (i32, i32, i32, i32)| -> bool {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            what(&mut h);
+            let k = h.finish() | 1;
+            if keys[i] == k {
+                return false;
+            }
+            keys[i] = k;
+            s.rect(r.0, r.1, r.2, r.3, hc::BG);
+            drawn.push(r);
+            true
+        };
+        let center = |s: &mut Surf, cx: i32, y: i32, size: usize, c: gfx::Rgb, t: &str| {
+            s.txt(cx - tw(size, t) / 2, y, size, c, t);
+        };
+        let (devices, log, held, ccs) = match midi::STATE.lock() {
+            Ok(st) => {
+                let ccs: Vec<Vec<u8>> = (0..KNOBS.len()).map(|k| st.map.as_ref().map_or_else(|| midi::Map::parse(midi::DEFAULT).ccs_of(k), |m| m.ccs_of(k))).collect();
+                (st.devices.clone(), st.log.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(), st.keys, ccs)
+            }
+            Err(_) => (Vec::new(), Vec::new(), 0, vec![Vec::new(); KNOBS.len()]),
+        };
+        // the places: (x, y) of the header, the knobs, the log (with its width and lines) and
+        // the keys (with their width)
+        let (head, knobs, (lx, ly, lw, lines), (kx, ky, kw)) = if sp { ((12, 8), (12, 52), (1012, 12, 256, 26), (1012, 588, 256)) } else { ((lcd_px() as i32 + 8, 8), (lcd_px() as i32 + 8, 52), (lcd_px() as i32 + 8, 468, 240, 9), (lcd_px() as i32 + 8, 668, 240)) };
+        let col_w = if sp { 256 } else { 240 };
+        // the header: MIDI, the controller, the view's keys
+        if changed(s, 0, &|h| (&devices, &self.file.firmware).hash(h), (head.0, 0, col_w + 4, 48)) {
+            let x = s.txt(head.0 + 4, head.1, B22, hc::CYAN, "MIDI") + 10;
+            let (name, c) = match devices.first() {
+                Some(d) if devices.len() > 1 => (format!("{d} +{}", devices.len() - 1), hc::TEXT),
+                Some(d) => (d.clone(), hc::TEXT),
+                None => ("no controller".to_string(), hc::DIM),
+            };
+            s.txt(x, head.1 + 4, S16, c, &gfx::fit_px(S16, &name, head.0 + col_w - x));
+            s.txt(head.0 + 4, head.1 + 26, S16, hc::DIM, &gfx::fit_px(S16, &format!("{}  \u{b7}  MENU: view", self.file.firmware), col_w - 4));
+        }
+        // the eight knobs, two by two: KNOB1-4, then SELECT PRESETS, ALGORITHM MASTER
+        const ORDER: [usize; 8] = [3, 4, 5, 6, 0, 1, 2, 7];
+        let (cw, ch) = (col_w / 2, 100);
+        for (slot, &k) in ORDER.iter().enumerate() {
+            let (x, y) = (knobs.0 + (slot as i32 % 2) * cw, knobs.1 + (slot as i32 / 2) * ch);
+            let (name, enc) = KNOBS[k];
+            let at = enc.map_or(self.master as i32, |e| self.sent[e as usize]);
+            let turning = enc.filter(|e| (2..=5).contains(e)).is_some_and(|e| self.turned[e as usize - 2].1.is_some_and(|t| t.elapsed() < Duration::from_millis(400)));
+            let cc = &ccs[k];
+            if !changed(s, 1 + slot, &|h| (at, turning, cc).hash(h), (x, y, cw, ch)) {
+                continue;
+            }
+            let (cx, cy, r) = (x as f32 + cw as f32 / 2.0, y as f32 + 30.0, 24.0);
+            let on = !cc.is_empty();
+            s.dot(cx, cy, r, hc::PANEL2, 255);
+            s.aring(cx, cy, r + 1.0, if turning { 4.0 } else { 2.0 }, if turning { hc::CYAN } else if on { hc::LINE } else { hc::OFF }, 255, 0, s.h as i32);
+            let turn = match enc {
+                Some(_) => (at as f32 * 18.0).to_radians(),
+                None => (-135.0 + 270.0 * self.master as f32 / 1023.0f32).to_radians(),
+            };
+            s.dot(cx + (r - 9.0) * turn.sin(), cy - (r - 9.0) * turn.cos(), 4.0, if turning { hc::CYAN } else { hc::TEXT }, 255);
+            let shown = match name {
+                "SELECT" => "Select".to_string(),
+                "PRESETS" => "Presets".into(),
+                "ALGORITHM" => "Algorithm".into(),
+                "MASTER" => "Master".into(),
+                n => format!("Knob {}", &n[4..]),
+            };
+            center(s, cx as i32, y + 58, S20, if on { hc::FG } else { hc::DIM }, &shown);
+            let label = match cc.as_slice() {
+                [] => "no CC".to_string(),
+                [n] => format!("CC {n}"),
+                [n, more @ ..] => format!("CC {n} +{}", more.len()),
+            };
+            center(s, cx as i32, y + 80, S16, if on { hc::CYAN } else { hc::OFF }, &label);
+        }
+        // the latest messages from the top, newest last
+        if changed(s, 9, &|h| log.hash(h), (lx, ly, lw + 4, lines * 20 + 8)) {
+            s.rect(lx, ly, lw, 1, hc::LINE);
+            let shown: Vec<&String> = log.iter().rev().take(lines as usize).collect();
+            for (i, line) in shown.iter().enumerate() {
+                let y = ly + 6 + (shown.len() as i32 - 1 - i as i32) * 20;
+                let c = if i == 0 { hc::FG } else if i < 3 { hc::TEXT } else { hc::DIM };
+                s.txt(lx + 4, y, S16, c, &gfx::fit_px(S16, line, lw - 8));
+            }
+            if log.is_empty() {
+                s.txt(lx + 4, ly + 6, S16, hc::DIM, "messages show here");
+            }
+        }
+        // the panel's 27 keys, F3 to G5: white and black, held ones lit (by MIDI or the Brick)
+        let down: u32 = (0..27).filter(|&i| self.down[KEY0 as usize + i] > 0).fold(held, |a, i| a | 1 << i);
+        if changed(s, 10, &|h| down.hash(h), (kx, ky, kw + 4, 96)) {
+            // (F3's octave: F F# G G# A A# B C C# D D# E; white ones in order)
+            const BLACK: [bool; 12] = [false, true, false, true, false, true, false, false, true, false, true, false];
+            let whites: Vec<usize> = (0..27).filter(|&i| !BLACK[i % 12]).collect();
+            let ww = kw / whites.len() as i32;
+            for (n, &i) in whites.iter().enumerate() {
+                let lit = down >> i & 1 != 0;
+                s.rrect(kx + n as i32 * ww, ky, ww - 2, 86, 3, if lit { hc::CYAN } else { hc::FG }, 255);
+            }
+            for i in (0..27).filter(|&i| BLACK[i % 12]) {
+                // (a black key sits on the line after the white one below it)
+                let n = whites.iter().filter(|&&w| w < i).count() as i32;
+                let lit = down >> i & 1 != 0;
+                s.rrect(kx + n * ww - ww / 3 - 1, ky, ww * 2 / 3, 52, 2, if lit { hc::CYAN } else { hc::BG }, 255);
+            }
+        }
+        drawn
+    }
+
+    /// `text_y`: where its text goes on the Smart Pro (right of the box there; under it on the
+    /// Brick).
+    fn diagram(&self, s: &mut Surf, x0: i32, text_y: i32, layer: Layer) {
         use gfx::{AMBER, DIM, FG};
+        let sp = dev::smart_pro();
         let map = &self.prof.map[layer as usize];
         let label = |slot: usize| -> (String, gfx::Rgb) {
             let b = map[slot];
@@ -5755,29 +6209,47 @@ impl Controls {
             (if b == Bind::None { String::new() } else { text }, b.color())
         };
         let center = |s: &mut Surf, cx: i32, y: i32, scale: i32, c: gfx::Rgb, t: &str| {
-            let t = gfx::fit(t, 9);
-            s.text(cx - t.chars().count() as i32 * 4 * scale, y, scale, c, &t);
+            if sp {
+                let t = gfx::fit(t, 10);
+                s.text(cx - gfx::tw(gfx::sized(scale), &t) / 2, y, scale, c, &t);
+            } else {
+                let t = gfx::fit(t, 9);
+                s.text(cx - t.chars().count() as i32 * 4 * scale, y, scale, c, &t);
+            }
         };
         let (title, color, text): (&str, gfx::Rgb, &str) = match layer {
             Layer::Play => ("PLAY", gfx::GREEN, "Nothing held, the strip in KNOBS: left/right choose a knob, up/down turn it; the face buttons play four notes. Tap R2 for KEYS. MENU: the port menu."),
             Layer::Scale => ("SCALE", gfx::AMBER, "Nothing held, the strip in KEYS (R2 tapped): the D-pad and face buttons play eight notes of a scale. L2+R2: its root and scale. Tap R2 for KNOBS."),
             Layer::Navigate => ("NAVIGATE", gfx::BLUE, "The slider's other position (or the port menu's mode): the face buttons work the firmware's menus (A enter, B back) instead of playing notes. Customize changes it per firmware."),
             Layer::Function => ("FUNCTION", AMBER, "A button stays down while you hold it, even after you let go of L2. Keep one down and press R2: it latches (amber). Tap L2 alone to let every latch go."),
-            Layer::Knobs => ("KNOBS", gfx::BLUE, "Y X B A choose KNOB1-4, up/down turn it, and the choice is kept. Left/right: ALGORITHM, L1/R1: MASTER. On the Pro the sticks turn the knobs directly."),
+            Layer::Knobs => ("KNOBS", gfx::BLUE, by_dev(
+                "Y X B A choose KNOB1-4, up/down turn it, and the choice is kept. Left/right: ALGORITHM, L1/R1: MASTER. On the Pro the sticks turn the knobs directly.",
+                "Y X B A choose KNOB1-4, up/down turn it, and the choice is kept. Left/right: ALGORITHM, L1/R1: MASTER. The sticks turn the knobs directly.",
+            )),
             Layer::Keys => ("KEYS", gfx::RED, "Where the four notes sit: left/right the root key, L1/R1 an octave, up/down the shape. START: the port menu (if MENU does nothing)."),
         };
         s.round(x0 + 24, 40, 720, 600, [26, 34, 36]);
         s.text(x0 + 56, 64, 4, color, title);
         // (u3) the text under the box: 40 columns from x 40 (to 680, well inside the LCD's 768
         // and clear of the box's edge), up to five lines
-        for (i, line) in gfx::wrap(text, 40, 5).iter().enumerate() {
-            s.text(x0 + 40, 648 + i as i32 * 23, 2, DIM, line);
+        // (the Smart Pro: right of the box, in Barlow)
+        if sp {
+            for (i, line) in gfx::wrap_px(gfx::S20, text, 464, 9).iter().enumerate() {
+                s.text(x0 + 784, text_y + i as i32 * 26, 2, DIM, line);
+            }
+        } else {
+            for (i, line) in gfx::wrap(text, 40, 5).iter().enumerate() {
+                s.text(x0 + 40, 648 + i as i32 * 23, 2, DIM, line);
+            }
         }
         // a label beside a control: large if it fits, else smaller (right-aligned to x if `right`)
         let side = |s: &mut Surf, x: i32, y: i32, right: bool, room: i32, c: gfx::Rgb, t: &str| {
-            let n = t.chars().count() as i32;
+            let mut n = t.chars().count() as i32;
+            if sp {
+                n = n.min(gfx::tw(gfx::S26, t) / 24 + 1);
+            }
             let (scale, t) = if n * 24 <= room { (3, t.to_string()) } else { (2, gfx::fit(t, (room / 16) as usize)) };
-            let w = t.chars().count() as i32 * 8 * scale;
+            let w = if sp { gfx::tw(gfx::sized(scale), &t) } else { t.chars().count() as i32 * 8 * scale };
             s.text(if right { x - w } else { x }, y - 4 * scale, scale, c, &t);
         };
         // the shoulders
@@ -5845,10 +6317,15 @@ impl Controls {
         let mut extra = Vec::new();
         if PRO.load(Ordering::Relaxed) {
             let st = |v: usize, h: usize| format!("{} ^v  {} <>", label(v).0, label(h).0);
-            extra.push(format!("left stick  {}   L3 {}", st(STICK0, STICK0 + 1), label(12).0));
-            extra.push(format!("right stick {}   R3 {}", st(STICK0 + 2, STICK0 + 3), label(13).0));
+            if slot_shown(12) {
+                extra.push(format!("left stick  {}   L3 {}", st(STICK0, STICK0 + 1), label(12).0));
+                extra.push(format!("right stick {}   R3 {}", st(STICK0 + 2, STICK0 + 3), label(13).0));
+            } else {
+                extra.push(format!("left stick  {}", st(STICK0, STICK0 + 1)));
+                extra.push(format!("right stick {}", st(STICK0 + 2, STICK0 + 3)));
+            }
         }
-        if evin::KEYS.load(Ordering::Relaxed) {
+        if slot_shown(14) {
             extra.push(format!("F1 {}   F2 {}", label(14).0, label(15).0));
         }
         for (i, line) in extra.iter().enumerate() {
@@ -5860,7 +6337,7 @@ impl Controls {
     /// its middle).
     fn draw_overlay(&self, s: &mut Surf) {
         s.clear([18, 24, 26]);
-        self.diagram(s, ((SCREEN_W - LCD_PX) / 2) as i32, self.layer());
+        self.diagram(s, by_dev(((screen_w() - lcd_px()) / 2) as i32, 0), 64, self.layer());
     }
 
     /// (u1) The port menu, the help, or the editor, over the whole screen.
@@ -5870,15 +6347,20 @@ impl Controls {
             Screen::Edit(_) => self.draw_editor(s),
             Screen::Help(l) => {
                 s.clear([12, 18, 20]);
-                self.diagram(s, 0, LAYERS[l]);
+                self.diagram(s, 0, 496, LAYERS[l]);
                 // the layers at the right
-                let x = LCD_PX as i32 + 8;
-                s.text(x, 24, 2, GREEN, "WHAT THE");
-                s.text(x, 46, 2, GREEN, "BUTTONS DO");
+                let x = by_dev(lcd_px() as i32 + 8, 784);
+                if dev::smart_pro() {
+                    s.text(x, 46, 2, GREEN, "WHAT THE BUTTONS DO");
+                } else {
+                    s.text(x, 24, 2, GREEN, "WHAT THE");
+                    s.text(x, 46, 2, GREEN, "BUTTONS DO");
+                }
                 for (i, name) in LAYER_TITLES.iter().enumerate() {
                     let y = 100 + i as i32 * 40;
                     if i == l {
-                        s.rect(LCD_PX as i32, y - 8, SIDE_W as i32, 34, SEL);
+                        let (sx, sw) = by_dev((lcd_px() as i32, side_w() as i32), (768, 488));
+                        s.rect(sx, y - 8, sw, 34, SEL);
                     }
                     s.text(x, y, 2, if i == l { FG } else { DIM }, name);
                 }
@@ -5890,13 +6372,13 @@ impl Controls {
                 s.clear([12, 18, 20]);
                 let sel = if let Screen::Menu(sel) = self.screen { sel } else { 0 };
                 s.text(48, 40, 4, GREEN, "FM-1");
-                s.text(48 + 5 * 32, 52, 2, DIM, &gfx::fit(&self.file.firmware, 40));
+                s.text(by_dev(48 + 5 * 32, 140), by_dev(52, 50), 2, DIM, &gfx::fit(&self.file.firmware, 40));
                 let slider = evin::slider_navigate().is_some();
                 let rows = [
                     "Help: what the buttons do".to_string(),
                     "Customize buttons".into(),
                     format!("Mode: {}", if self.navigate { "NAVIGATE (A enter, B back)" } else { "PLAY (face buttons play notes)" }),
-                    format!("View: {}", if self.zoom { "the FM-1's screen alone" } else { "the screen with the controls" }),
+                    format!("View: {}", self.view().name()),
                     {
                         let (now, set) = (Latency::from(LATENCY.load(Ordering::Relaxed)), Latency::load());
                         if now == set { format!("Latency: {}", set.name()) } else { format!("Latency: {} (from the next start)", set.name()) }
@@ -5904,17 +6386,18 @@ impl Controls {
                     {
                         let (now, set) = (Output::from(OUTPUT.load(Ordering::Relaxed)), Output::load());
                         let dac = DAC.lock().ok().and_then(|d| d.clone());
+                        // (`Output::Brick` is the handheld's own output, on the Smart Pro too)
                         let what = match set {
-                            Output::Brick => "Brick",
-                            Output::Usb => "USB DAC",
-                            Output::Both => "Brick + USB DAC",
+                            Output::Brick => dev::name().to_string(),
+                            Output::Usb => "USB DAC".to_string(),
+                            Output::Both => format!("{} + USB DAC", dev::name()),
                         };
                         let when = if now != set {
-                            " (next start)"
+                            String::from(" (next start)")
                         } else if set != Output::Brick && dac.is_none() {
-                            " (no DAC: Brick)"
+                            format!(" (no DAC: {})", dev::name())
                         } else {
-                            ""
+                            String::new()
                         };
                         format!("Sound: {what}{when}")
                     },
@@ -5923,29 +6406,38 @@ impl Controls {
                     "Close".into(),
                 ];
                 for (i, row) in rows.iter().enumerate() {
-                    let y = 110 + i as i32 * 46;
+                    let y = by_dev(110 + i as i32 * 46, 100 + i as i32 * 43);
                     if i == sel {
-                        s.round(32, y - 10, 960, 44, SEL);
+                        if dev::smart_pro() {
+                            s.round(32, y - 9, 1216, 41, SEL);
+                        } else {
+                            s.round(32, y - 10, 960, 44, SEL);
+                        }
                     }
                     s.text(56, y, 3, if i == sel { FG } else { DIM }, row);
                 }
-                let notes = [
+                let mut notes = vec![
                     "up/down choose, A take it, B or MENU close".to_string(),
                     "Latency: Stable if you hear clicks, Fast for less delay. Sound: a USB-C DAC or headphones, plugged in first.".into(),
                     "F1 goes back to the firmwares at any time (the save is written first).".into(),
                     "If MENU does nothing on your device: hold L2 and R2 and press START.".into(),
                     if slider { "The slider sets PLAY or NAVIGATE; this row changes it until it moves.".into() } else { "Mode: NAVIGATE turns the face buttons into the firmware's menu keys.".into() },
                 ];
-                let mut y = 530;
+                if dev::smart_pro() {
+                    // (no F1 on the Smart Pro)
+                    notes.remove(2);
+                }
+                let mut y = by_dev(530, 500);
                 for (i, note) in notes.iter().enumerate() {
-                    for line in gfx::wrap(note, 60, 2) {
+                    let lines = if dev::smart_pro() { gfx::wrap_px(gfx::S20, note, 1180, 2) } else { gfx::wrap(note, 60, 2) };
+                    for line in lines {
                         s.text(48, y, 2, if i == 0 { FG } else { DIM }, &line);
                         y += 24;
                     }
                     y += 6;
                 }
                 if self.prof.map != Profile::default_map() {
-                    s.text(48, 700, 2, AMBER, "This firmware has its own layout (Customize buttons shows it).");
+                    s.text(48, by_dev(700, 688), 2, AMBER, "This firmware has its own layout (Customize buttons shows it).");
                 }
             }
         }
@@ -5956,7 +6448,7 @@ impl Controls {
         use gfx::{AMBER, DIM, FG, GREEN, SEL};
         s.clear([10, 16, 18]);
         s.text(24, 12, 3, GREEN, "CUSTOMIZE BUTTONS");
-        s.text(24 + 18 * 24, 18, 2, DIM, &gfx::fit(&format!("for {}", self.file.firmware), 34));
+        s.text(by_dev(24 + 18 * 24, 300), 18, 2, DIM, &gfx::fit(&format!("for {}", self.file.firmware), 34));
         let def = Profile::default_map();
         let edit = if let Screen::Edit(e) = self.screen { e } else { Edit::Menu(0) };
         match edit {
@@ -5964,15 +6456,15 @@ impl Controls {
                 s.text(24, 52, 3, AMBER, &gfx::fit(&format!("{} in {}", SLOT_KEYS[slot], LAYER_TITLES[layer]), 40));
                 let choices = bind_choices(slot >= STICK0);
                 const GROUPS: [&str; 8] = ["", "buttons", "four notes", "encoders, pot", "knob focus", "the port", "the notes' place", "a fixed key"];
-                for (row, i) in (top..choices.len()).take(CHOOSE_ROWS).enumerate() {
-                    let y = 96 + row as i32 * 26;
+                for (row, i) in (top..choices.len()).take(choose_rows()).enumerate() {
+                    let y = by_dev(96, 90) + row as i32 * 26;
                     let (group, bind) = choices[i];
                     if i == sel {
-                        s.rect(16, y - 4, SCREEN_W as i32 - 32, 24, SEL);
+                        s.rect(16, y - 4, screen_w() as i32 - 32, 24, SEL);
                     }
                     let mark = if def[layer][slot] == bind { "  (default)" } else if self.prof.map[layer][slot] == bind { "  (now)" } else { "" };
                     s.text(32, y, 2, if i == sel { FG } else { DIM }, &gfx::fit(&format!("{}{mark}", self.describe(bind)), 40));
-                    s.text(700, y, 2, DIM, GROUPS[group as usize]);
+                    s.text(by_dev(700, 860), y, 2, DIM, GROUPS[group as usize]);
                 }
             }
             _ => {
@@ -5980,7 +6472,7 @@ impl Controls {
                 for (i, row) in EDIT_ROWS.iter().enumerate() {
                     let y = 52 + i as i32 * 26;
                     if menu_sel == Some(i) {
-                        s.rect(16, y - 4, 700, 24, SEL);
+                        s.rect(16, y - 4, by_dev(700, 900), 24, SEL);
                     }
                     let value = match i {
                         1 => format!(": {}  (< >)", if self.edit_nav { "NAVIGATE" } else { "PLAY" }),
@@ -6001,10 +6493,10 @@ impl Controls {
                 }
                 // the layout: a column per layer, changed ones in amber
                 let held = self.layer_for(self.edit_nav) as usize;
-                let y0 = 268;
+                let y0 = by_dev(268, 258);
                 let slots: Vec<usize> = (0..NSLOTS).filter(|&i| slot_shown(i)).collect();
                 for (l, title) in LAYER_NAMES.iter().enumerate() {
-                    let x = 8 + l as i32 * 203;
+                    let x = by_dev(8 + l as i32 * 203, 16 + l as i32 * 209);
                     if edit == Edit::Capture && l == held {
                         s.rect(x - 4, y0 - 6, 202, 28 + slots.len() as i32 * 20, SEL);
                     }
@@ -6014,15 +6506,22 @@ impl Controls {
                         let fixed = LAYERS[l] == Layer::Keys && i == 10;
                         let color = if fixed { DIM } else if b != def[l][i] { AMBER } else { FG };
                         let text = if fixed { "menu".to_string() } else { b.short() };
-                        s.text(x, y0 + 24 + row as i32 * 20, 2, color, &gfx::fit(&format!("{:<2} {text}", SLOT_SHORT[i]), 12));
+                        if dev::smart_pro() {
+                            // (Barlow is not monospaced: the slot and its binding in columns)
+                            s.text(x, y0 + 24 + row as i32 * 20, 2, DIM, SLOT_SHORT[i]);
+                            s.text(x + 40, y0 + 24 + row as i32 * 20, 2, color, &gfx::fit(&text, 14));
+                        } else {
+                            s.text(x, y0 + 24 + row as i32 * 20, 2, color, &gfx::fit(&format!("{:<2} {text}", SLOT_SHORT[i]), 12));
+                        }
                     }
                 }
                 let y = y0 + 30 + slots.len() as i32 * 20;
                 s.text(8, y, 1, DIM, "L2, R2 and MENU are fixed; so is L2+R2+START (port menu). Labels (\"KNOB1 = Cutoff\"): the [labels] part of the file.");
             }
         }
-        for (i, line) in gfx::wrap(&self.edit_note, 62, 1).iter().enumerate() {
-            s.text(16, 722 + 20 * i as i32, 2, AMBER, line);
+        let note = if dev::smart_pro() { gfx::wrap_px(gfx::S20, &self.edit_note, 1240, 1) } else { gfx::wrap(&self.edit_note, 62, 1) };
+        for (i, line) in note.iter().enumerate() {
+            s.text(16, by_dev(722, 668) + 20 * i as i32, 2, AMBER, line);
         }
         let keys = match edit {
             Edit::Choose { .. } => "up/down  < > group  L1/R1 page  A take  B back",
@@ -6030,7 +6529,7 @@ impl Controls {
             Edit::ConfirmReset => "A reset  B keep",
             _ => "up/down  A or < > change  B done",
         };
-        s.text(16, 746, 2, FG, keys);
+        s.text(16, by_dev(746, 694), 2, FG, keys);
     }
 }
 
@@ -6044,10 +6543,15 @@ fn label_modifier_held(layer: Layer, pad: Pad) -> bool {
 /// (u4) Where the LCD goes: 512 square between the tiles, or 768 square in the middle (zoom).
 /// (u4) The chrome's parts: the header, the 14 tiles, the status, the strip and its 8 tiles.
 const CHROME_PARTS: usize = 25;
+/// (MIDI) The MIDI view's parts: the header, the 8 knobs, the messages, the keys.
+const MIDI_PARTS: usize = 11;
 
+/// (the Smart Pro: always 720 square in the middle, the full height)
 fn lcd_rect(zoom: bool) -> Rect {
-    if zoom {
-        Rect::new(((SCREEN_W - LCD_PX) / 2) as i32, 0, LCD_PX, LCD_PX)
+    if dev::smart_pro() {
+        Rect::new(side_w() as i32, 0, lcd_px(), lcd_px())
+    } else if zoom {
+        Rect::new(((screen_w() - lcd_px()) / 2) as i32, 0, lcd_px(), lcd_px())
     } else {
         Rect::new(256, 8, 512, 512)
     }
@@ -6060,16 +6564,19 @@ fn render_demo(out: &Path) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let file = ProfileFile { path: None, firmware: "demo-synth-1.0".into() };
     let shot = |name: &str, ctl: &Controls, lcd: bool| -> Result<(), String> {
-        let mut s = Surf::new(SCREEN_W as usize, SCREEN_H as usize);
+        let mut s = Surf::new(screen_w() as usize, screen_h() as usize);
         match ctl.screen {
             Screen::Live if ctl.overlay => ctl.draw_overlay(&mut s),
+            Screen::Live if ctl.midi_view => {
+                ctl.draw_midi(&mut s, &mut [0; MIDI_PARTS]);
+            }
             Screen::Live => {
                 ctl.draw_chrome(&mut s, &mut [0; CHROME_PARTS]);
             }
             _ => ctl.draw_screen(&mut s),
         }
         if lcd {
-            let r = lcd_rect(ctl.zoom);
+            let r = ctl.lcd();
             demo_lcd(&mut s, r.x(), r.y(), r.width() as i32);
         }
         let path = out.join(format!("{name}.bmp"));
@@ -6105,6 +6612,19 @@ fn render_demo(out: &Path) -> Result<(), String> {
     ctl.zoom = true;
     shot("zoom", &ctl, true)?;
     ctl.zoom = false;
+    // (MIDI) the MIDI view, with a made-up controller's messages
+    if let Ok(mut st) = midi::STATE.lock() {
+        st.devices = vec!["CTL-1 FM-1".into()];
+        st.map = Some(midi::Map::parse(midi::DEFAULT));
+        for line in ["CTL-1 FM-1 connected", "C4 96", "E4 88", "G4 92", "CC74 52  KNOB1 +3", "CC74 55  KNOB1 +3", "CC71 70  KNOB2 +2", "PC 5  PRESETS +1", "CC64 127  thru"] {
+            st.log.push_back((line.into(), Instant::now()));
+        }
+        st.keys = 1 << 7 | 1 << 11 | 1 << 14;
+    }
+    (ctl.midi_view, ctl.sent[2], ctl.sent[3], ctl.master) = (true, 4, -3, 760);
+    ctl.turned[0] = (1, Some(Instant::now()));
+    shot("midi", &ctl, true)?;
+    (ctl.midi_view, ctl.turned[0]) = (false, (0, None));
     ctl.screen = Screen::Menu(5);
     shot("menu", &ctl, false)?;
     Ok(())
@@ -6223,10 +6743,14 @@ fn run_live(
     shared.audio_dev.store(if dev == 0 { u32::MAX } else { dev }, Ordering::Relaxed);
     eprintln!("Creating LCD texture");
     let creator = canvas.texture_creator();
+    // (the Smart Pro: the LCD made 3x larger with smooth edges, `smooth`, into a 720 square
+    // texture; the Brick: the LCD's own 240 square, scaled by SDL)
+    let mut smooth = dev::smart_pro().then(smooth::Smooth::new);
+    let tex_px = if smooth.is_some() { smooth::OUT as u32 } else { LCD };
     let mut display = creator
-        .create_texture_streaming(PixelFormatEnum::RGBA32, LCD, LCD)
+        .create_texture_streaming(PixelFormatEnum::RGBA32, tex_px, tex_px)
         .map_err(|error| error.to_string())?;
-    let mut pixels = vec![0; (LCD * LCD * 4) as usize];
+    let mut pixels = vec![0; if smooth.is_some() { 0 } else { (LCD * LCD * 4) as usize }];
     let mut fb_copy: Vec<u16> = Vec::new();
     // (deep8) the column right of the LCD is a texture: made when a layer or a selection in it
     // changes, and only copied for a frame. (u1) The overlay (over the LCD) and the port menu,
@@ -6234,10 +6758,14 @@ fn run_live(
     // asked for and drawn again when they change.
     let mut ctl = Controls::new(profile);
     // (u4) the controls round the LCD: the whole screen, the LCD drawn over its gap
-    let mut side = Surf::new(SCREEN_W as usize, SCREEN_H as usize);
+    let mut side = Surf::new(screen_w() as usize, screen_h() as usize);
     let mut chrome_keys = [0u64; CHROME_PARTS];
+    // (MIDI) the MIDI view's parts as drawn, whether the column holds it, the controller as last seen
+    let mut midi_keys = [0u64; MIDI_PARTS];
+    let mut side_midi = false;
+    let (mut midi_was, mut midi_rev) = (false, 0u64);
     let mut side_tex = creator
-        .create_texture_streaming(PixelFormatEnum::RGBA32, SCREEN_W, SCREEN_H)
+        .create_texture_streaming(PixelFormatEnum::RGBA32, screen_w(), screen_h())
         .map_err(|error| error.to_string())?;
     let mut leds_at = start_leds();
     let mut soft_at = leds_at;
@@ -6307,6 +6835,22 @@ fn run_live(
                 evin::Ext::Slider(v) => ctl.set_mode(v != evin::conf().slider_play, "the slider"),
             }
         }
+        // (MIDI) the controller's knobs and buttons, its coming and going, what the view shows
+        for c in midi::take() {
+            ctl.midi(c, &mut actions);
+        }
+        let connected = midi::connected();
+        if connected != midi_was {
+            ctl.midi_connected(connected);
+            midi_was = connected;
+        }
+        if ctl.midi_view {
+            let rev = midi::rev();
+            let fading = ctl.turned.iter().any(|t| t.1.is_some_and(|at| now.duration_since(at) < Duration::from_millis(500)));
+            if rev != midi_rev || fading {
+                (midi_rev, ctl.soft) = (rev, true);
+            }
+        }
         ctl.tick(now, padin.axes, &mut actions);
         if ctl.soft && now >= soft_at {
             (ctl.soft, ctl.dirty, soft_at) = (false, true, now + Duration::from_millis(80));
@@ -6357,34 +6901,45 @@ fn run_live(
             if ctl.screen != Screen::Live {
                 chrome_keys = [0; CHROME_PARTS];
                 if full.is_none() {
-                    let surf = Surf::new(SCREEN_W as usize, SCREEN_H as usize);
-                    let tex = creator.create_texture_streaming(PixelFormatEnum::RGBA32, SCREEN_W, SCREEN_H).map_err(|error| error.to_string())?;
+                    let surf = Surf::new(screen_w() as usize, screen_h() as usize);
+                    let tex = creator.create_texture_streaming(PixelFormatEnum::RGBA32, screen_w(), screen_h()).map_err(|error| error.to_string())?;
                     full = Some((surf, tex));
                 }
                 if let Some((surf, tex)) = full.as_mut() {
                     ctl.draw_screen(surf);
-                    tex.update(None, &surf.px, SCREEN_W as usize * 4).map_err(|error| error.to_string())?;
+                    tex.update(None, &surf.px, screen_w() as usize * 4).map_err(|error| error.to_string())?;
                 }
             } else {
+                // (MIDI) the column drawn anew when the view changes between the two
+                if side_midi != ctl.midi_view {
+                    (chrome_keys, midi_keys, side_midi) = ([0; CHROME_PARTS], [0; MIDI_PARTS], ctl.midi_view);
+                }
                 if ctl.zoom || ctl.overlay {
-                    chrome_keys = [0; CHROME_PARTS];
+                    (chrome_keys, midi_keys) = ([0; CHROME_PARTS], [0; MIDI_PARTS]);
+                } else if ctl.midi_view {
+                    for (x, y, w, h) in ctl.draw_midi(&mut side, &mut midi_keys) {
+                        let at = (y as usize * screen_w() as usize + x as usize) * 4;
+                        side_tex
+                            .update(Rect::new(x, y, w as u32, h as u32), &side.px[at..], screen_w() as usize * 4)
+                            .map_err(|error| error.to_string())?;
+                    }
                 } else {
                     for (x, y, w, h) in ctl.draw_chrome(&mut side, &mut chrome_keys) {
-                        let at = (y as usize * SCREEN_W as usize + x as usize) * 4;
+                        let at = (y as usize * screen_w() as usize + x as usize) * 4;
                         side_tex
-                            .update(Rect::new(x, y, w as u32, h as u32), &side.px[at..], SCREEN_W as usize * 4)
+                            .update(Rect::new(x, y, w as u32, h as u32), &side.px[at..], screen_w() as usize * 4)
                             .map_err(|error| error.to_string())?;
                     }
                 }
                 if ctl.overlay {
                     if over.is_none() {
-                        let surf = Surf::new(SCREEN_W as usize, SCREEN_H as usize);
-                        let tex = creator.create_texture_streaming(PixelFormatEnum::RGBA32, SCREEN_W, SCREEN_H).map_err(|error| error.to_string())?;
+                        let surf = Surf::new(screen_w() as usize, screen_h() as usize);
+                        let tex = creator.create_texture_streaming(PixelFormatEnum::RGBA32, screen_w(), screen_h()).map_err(|error| error.to_string())?;
                         over = Some((surf, tex));
                     }
                     if let Some((surf, tex)) = over.as_mut() {
                         ctl.draw_overlay(surf);
-                        tex.update(None, &surf.px, SCREEN_W as usize * 4).map_err(|error| error.to_string())?;
+                        tex.update(None, &surf.px, screen_w() as usize * 4).map_err(|error| error.to_string())?;
                     }
                 }
             }
@@ -6423,7 +6978,8 @@ fn run_live(
             }
             frame = copied.map(|(no, lo, hi)| {
                 rows_taken += hi - lo;
-                for (dst, &src) in pixels[lo * w * 4..hi * w * 4].chunks_exact_mut(4).zip(&fb_copy[lo * w..hi * w]) {
+                // (the Smart Pro's smoothing reads `fb_copy` itself)
+                for (dst, &src) in pixels.get_mut(lo * w * 4..hi * w * 4).unwrap_or_default().chunks_exact_mut(4).zip(&fb_copy[lo * w..hi * w]) {
                     let red = (src >> 11) as u8;
                     let green = ((src >> 5) & 63) as u8;
                     let blue = (src & 31) as u8;
@@ -6442,7 +6998,13 @@ fn run_live(
                 let w = LCD as usize;
                 shown = no;
                 next_frame = now + frame_interval;
-                if lo < hi {
+                if let Some(smooth) = smooth.as_mut() {
+                    if lo < hi && fb_copy.len() == (LCD * LCD) as usize {
+                        let took = smooth.show(&fb_copy, &mut display)?;
+                        // (never more than about half of this thread's time: a busy picture is shown less often)
+                        next_frame = next_frame.max(now + took * 2);
+                    }
+                } else if lo < hi {
                     display
                         .update(Rect::new(0, lo as i32, LCD, (hi - lo) as u32), &pixels[lo * w * 4..hi * w * 4], (LCD * 4) as usize)
                         .map_err(|error| error.to_string())?;
@@ -6457,7 +7019,7 @@ fn run_live(
                 _ if ctl.zoom => canvas.copy(&display, None, lcd_rect(true))?,
                 _ => {
                     canvas.copy(&side_tex, None, None)?;
-                    canvas.copy(&display, None, lcd_rect(false))?;
+                    canvas.copy(&display, None, ctl.lcd())?;
                 }
             }
             canvas.present();
@@ -6471,7 +7033,7 @@ fn run_live(
             if let Some(path) = request.strip_prefix("shot=") {
                 // what is on the screen, put together here: the LCD at 3.2x (or the overlay) and
                 // the column, or what is over the whole screen
-                let mut shot = Surf::new(SCREEN_W as usize, SCREEN_H as usize);
+                let mut shot = Surf::new(screen_w() as usize, screen_h() as usize);
                 match (&full, &over) {
                     (Some((surf, _)), _) if ctl.screen != Screen::Live => shot.px.copy_from_slice(&surf.px),
                     (_, Some((surf, _))) if ctl.overlay => shot.px.copy_from_slice(&surf.px),
@@ -6482,12 +7044,17 @@ fn run_live(
                         } else {
                             shot.px.copy_from_slice(&side.px);
                         }
-                        let r = lcd_rect(ctl.zoom);
+                        let r = ctl.lcd();
                         for y in 0..r.height() as usize {
                             for x in 0..r.width() as usize {
-                                let to = ((y + r.y() as usize) * SCREEN_W as usize + x + r.x() as usize) * 4;
-                                let from = ((y * LCD as usize / r.height() as usize) * LCD as usize + x * LCD as usize / r.width() as usize) * 4;
-                                shot.px[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
+                                let to = ((y + r.y() as usize) * screen_w() as usize + x + r.x() as usize) * 4;
+                                if let Some(smooth) = &smooth {
+                                    let from = (y * smooth::OUT + x) * 4;
+                                    shot.px[to..to + 4].copy_from_slice(&smooth.px[from..from + 4]);
+                                } else {
+                                    let from = ((y * LCD as usize / r.height() as usize) * LCD as usize + x * LCD as usize / r.width() as usize) * 4;
+                                    shot.px[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
+                                }
                             }
                         }
                     }
@@ -7390,6 +7957,7 @@ fn test_script(sdl: &sdl2::Sdl) -> Result<(), String> {
 /// at whole multiples of their size. The picker, the column beside the LCD and the help are drawn
 /// here and uploaded as textures when they change (drawing text as SDL points cost the emulator
 /// speed: section 12).
+mod smooth;
 mod gfx {
     use font8x8::{UnicodeFonts, BASIC_FONTS, GREEK_FONTS, LATIN_FONTS};
 
@@ -7445,8 +8013,14 @@ mod gfx {
             }
         }
 
-        /// `s` from (x, y) down and right, each glyph 8 x `scale` pixels square.
+        /// `s` from (x, y) down and right, each glyph 8 x `scale` pixels square. On the Smart Pro
+        /// in Barlow instead, its middle where the pixel letters' was.
         pub fn text(&mut self, mut x: i32, y: i32, scale: i32, c: Rgb, s: &str) {
+            if crate::dev::smart_pro() {
+                let size = sized(scale);
+                self.txt(x, y + 4 * scale - line_h(size) / 2, size, c, s);
+                return;
+            }
             for ch in s.chars() {
                 for (row, bits) in glyph(ch).into_iter().enumerate() {
                     for col in (0..8).filter(|col| bits & (1 << col) != 0) {
@@ -7455,6 +8029,16 @@ mod gfx {
                 }
                 x += 8 * scale;
             }
+        }
+    }
+
+    /// The Barlow size that stands for the pixel letters at `scale` (the Smart Pro).
+    pub fn sized(scale: i32) -> usize {
+        match scale {
+            1 => S16,
+            2 => S20,
+            3 => S26,
+            _ => B34,
         }
     }
 
@@ -8760,28 +9344,285 @@ mod usbaudio {
     }
 }
 
-/// A USB MIDI keyboard plugged into the device plays the firmware: its raw MIDI device
+/// A USB MIDI controller plugged into the device plays the firmware: its raw MIDI device
 /// (/dev/snd/midiC*D*, as ALSA's rawmidi gives every class-compliant USB MIDI device; no library
-/// is needed to read one) is read on a thread of its own. As fm1-map's "Generic keyboard" profile
-/// does: notes play the panel's keys (F3 is note 53; notes outside F3..G5 move by octaves onto
-/// them), with their velocity; everything else goes to the firmware's MIDI IN jack as it is.
-/// FM1_MIDI=midi: the notes go to the MIDI IN jack too; FM1_MIDI=0: off. FM1_MIDI_DEV=<path>:
-/// that file instead of the devices found (testing: a FIFO). Devices are looked for every 2 s, so
-/// one plugged in later is found; nothing is sent to the device, and nothing reaches a firmware
-/// that is not running in view.
+/// is needed to read one) is read on a thread of its own. Devices are looked for every 2 s, so one
+/// plugged in later is found; nothing is sent to the device, and nothing reaches a firmware that
+/// is not running in view.
+///
+/// What its messages do is set in fm1/midi.ini (`Map`; without the file, CTL-1's layout):
+/// - notes play the panel's keys, as fm1-map's "Generic keyboard" profile does (F3 is note 53;
+///   notes outside F3..G5 move by octaves onto them), with their velocity, and aftertouch presses
+///   the held keys (`Action::Pressure`);
+/// - a CC can turn one of the FM-1's encoders (absolute or one of three relative kinds), set
+///   MASTER, or hold one of its 14 buttons; program changes can turn PRESETS;
+/// - everything else (and every channel listed under `thru_channels`, the drums on 10 at first)
+///   goes to the firmware's MIDI IN jack as it is.
+/// Notes, aftertouch and what goes through are sent from this thread; knobs and buttons go by
+/// way of the SDL thread (`take`), so that the port's own controls know where they are.
+/// FM1_MIDI=midi: everything to the MIDI IN jack, as before; FM1_MIDI=0: off. FM1_MIDI_DEV=<path>:
+/// that file instead of the devices found (testing: a FIFO).
 mod midi {
-    use super::{Action, Cmd};
+    use super::{Action, Cmd, BUTTONS, KNOBS};
     use std::{
+        collections::VecDeque,
         io::Read,
         sync::{mpsc, Mutex},
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     /// The running firmware's command channel.
     static TARGET: Mutex<Option<mpsc::Sender<Cmd>>> = Mutex::new(None);
-    /// The devices being read.
+    /// The devices being read: their paths.
     static OPEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Knob turns and button presses for the SDL thread (`take`).
+    static QUEUE: Mutex<Vec<Ctl>> = Mutex::new(Vec::new());
+    /// What the MIDI view shows.
+    pub static STATE: Mutex<State> = Mutex::new(State::new());
+
+    /// A control of the FM-1's panel, as the MIDI controller moves it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Ctl {
+        /// encoder `KNOBS[i].1`, by clicks
+        Enc(u8, i32),
+        /// MASTER, 0..1023
+        Master(u16),
+        /// MASTER moved by this much (of 1023)
+        MasterBy(i32),
+        /// one of the 14 buttons, down or up
+        Button(u8, bool),
+    }
+
+    /// How a CC's value turns an encoder.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Mode {
+        /// the change in value since the last one (the first only sets where it is)
+        Abs,
+        /// 1 up, 127 down (two's complement)
+        Rel1,
+        /// 65 up, 63 down (binary offset)
+        Rel2,
+        /// 1 up, 65 down (sign and magnitude)
+        Rel3,
+    }
+
+    /// What a CC does.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum To {
+        /// `KNOBS[i]` (MASTER too)
+        Knob(usize),
+        /// `BUTTONS[i]`, held while the value is 64 or more
+        Button(u8),
+        /// to the firmware's MIDI IN
+        Thru,
+    }
+
+    /// fm1/midi.ini, read when a device is found.
+    #[derive(Clone, Debug)]
+    pub struct Map {
+        pub cc: [(To, Mode); 128],
+        /// program changes turn PRESETS (else they go through)
+        pub program: bool,
+        /// notes and aftertouch play the panel's keys (else they go through)
+        pub notes: bool,
+        /// only this channel (0..15) is mapped; None: every channel
+        pub channel: Option<u8>,
+        /// these channels go through as they are (bit = channel)
+        pub thru: u16,
+    }
+
+    /// CTL-1's banks A and B (its manual's defaults) on the FM-1's eight knobs; banks C and D
+    /// (16-23) and every other CC go through.
+    pub const DEFAULT: &str = "\
+# fm1/midi.ini: what a USB MIDI controller does (docs/configuration.md, \"MIDI\").
+# The defaults are CTL-1's knob banks A and B on the FM-1's eight knobs.
+#
+# cc <number> = <control> [abs | rel1 | rel2 | rel3]
+#   control: KNOB1 KNOB2 KNOB3 KNOB4 SELECT PRESETS ALGORITHM (encoders), MASTER,
+#            a button (OCT- OCT+ FX SEL ENV LFO EDIT GLO HOME SAVE ARP SEQ PLAY REC; held while
+#            the value is 64 or more), or thru (to the firmware's MIDI IN, as every CC not listed)
+#   abs: the change in value turns the encoder (the default). rel1: 1 up, 127 down;
+#   rel2: 65 up, 63 down; rel3: 1 up, 65 down (CTL-1's Setup, Knobs page: Relative 1-3)
+# mode = abs           every cc line's mode where the line names none
+# program = PRESETS    program changes turn PRESETS (thru: to the firmware)
+# notes = keys         notes and aftertouch play the panel's keys (thru: to the firmware)
+# channel = any        or 1-16: only that channel is mapped, the others go through
+# thru_channels = 10   these channels go through as they are (CTL-1's drums are on 10)
+
+mode = abs
+program = PRESETS
+notes = keys
+channel = any
+thru_channels = 10
+
+# bank A
+cc 74 = KNOB1
+cc 71 = KNOB2
+cc 1 = KNOB3
+cc 7 = KNOB4
+# bank B
+cc 73 = SELECT
+cc 72 = PRESETS
+cc 75 = ALGORITHM
+cc 76 = MASTER
+";
+
+    impl Map {
+        /// `text` as midi.ini; lines it cannot read are named in the log and left out.
+        pub fn parse(text: &str) -> Map {
+            let mut map = Map { cc: [(To::Thru, Mode::Abs); 128], program: true, notes: true, channel: None, thru: 0 };
+            let mut mode = Mode::Abs;
+            let mut ccs: Vec<(u8, To, Option<Mode>)> = Vec::new();
+            let mode_of = |w: &str| match w.to_ascii_lowercase().as_str() {
+                "abs" => Some(Mode::Abs),
+                "rel1" => Some(Mode::Rel1),
+                "rel2" => Some(Mode::Rel2),
+                "rel3" => Some(Mode::Rel3),
+                _ => None,
+            };
+            for (no, line) in text.lines().enumerate() {
+                let line = line.split('#').next().unwrap_or("").trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let Some((key, value)) = line.split_once('=') else {
+                    eprintln!("MIDI: midi.ini line {}: no '=': {line}", no + 1);
+                    continue;
+                };
+                let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
+                let ok = match key.as_str() {
+                    "mode" => mode_of(value).map(|m| mode = m).is_some(),
+                    "program" => {
+                        map.program = !value.eq_ignore_ascii_case("thru");
+                        value.eq_ignore_ascii_case("thru") || value.eq_ignore_ascii_case("presets")
+                    }
+                    "notes" => {
+                        map.notes = !value.eq_ignore_ascii_case("thru");
+                        value.eq_ignore_ascii_case("thru") || value.eq_ignore_ascii_case("keys")
+                    }
+                    "channel" => match value.parse::<u8>() {
+                        Ok(c @ 1..=16) => {
+                            map.channel = Some(c - 1);
+                            true
+                        }
+                        _ => {
+                            map.channel = None;
+                            value.eq_ignore_ascii_case("any")
+                        }
+                    },
+                    "thru_channels" => {
+                        map.thru = 0;
+                        value.split([',', ' ']).filter(|w| !w.is_empty()).all(|w| match w.parse::<u8>() {
+                            Ok(c @ 1..=16) => {
+                                map.thru |= 1 << (c - 1);
+                                true
+                            }
+                            _ => w.eq_ignore_ascii_case("none"),
+                        })
+                    }
+                    k if k.starts_with("cc") => {
+                        let words: Vec<&str> = value.split_whitespace().collect();
+                        let to = match words.first().map(|w| w.to_ascii_uppercase()) {
+                            Some(w) if w == "THRU" => Some(To::Thru),
+                            Some(w) => KNOBS.iter().position(|k| k.0 == w).map(To::Knob).or_else(|| BUTTONS.iter().position(|b| *b == w).map(|b| To::Button(b as u8))),
+                            None => None,
+                        };
+                        let n = k[2..].trim().parse::<u8>().ok().filter(|&n| n < 128);
+                        let m = match words.get(1) {
+                            None => Some(None),
+                            Some(w) => mode_of(w).map(Some),
+                        };
+                        match (n, to, m) {
+                            (Some(n), Some(to), Some(m)) if words.len() <= 2 => {
+                                ccs.push((n, to, m));
+                                true
+                            }
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    eprintln!("MIDI: midi.ini line {}: not understood: {line}", no + 1);
+                }
+            }
+            for (n, to, m) in ccs {
+                map.cc[n as usize] = (to, m.unwrap_or(mode));
+            }
+            map
+        }
+
+        /// fm1/midi.ini, written with the defaults if it is not there.
+        fn load() -> Map {
+            let Some(path) = super::UI_INI.get().and_then(|p| p.parent()).map(|d| d.join("midi.ini")) else { return Map::parse(DEFAULT) };
+            match std::fs::read_to_string(&path) {
+                Ok(text) => Map::parse(&text),
+                Err(_) => {
+                    if let Err(error) = std::fs::write(&path, DEFAULT) {
+                        eprintln!("MIDI: {}: {error}", path.display());
+                    }
+                    Map::parse(DEFAULT)
+                }
+            }
+        }
+
+        /// The CC numbers that move `KNOBS[i]`, for the MIDI view.
+        pub fn ccs_of(&self, knob: usize) -> Vec<u8> {
+            (0..128u8).filter(|&n| self.cc[n as usize].0 == To::Knob(knob)).collect()
+        }
+    }
+
+    /// What the MIDI view shows.
+    pub struct State {
+        /// the devices read: their names (ALSA's card names)
+        pub devices: Vec<String>,
+        /// the map in use (None until a device is found)
+        pub map: Option<Map>,
+        /// the latest messages, newest last, and when each came
+        pub log: VecDeque<(String, Instant)>,
+        /// the panel's 27 keys held from MIDI
+        pub keys: u32,
+        /// changes with every message (the view is drawn again when it changes)
+        pub rev: u64,
+        /// when the last message came
+        pub last: Option<Instant>,
+    }
+
+    impl State {
+        const fn new() -> State {
+            State { devices: Vec::new(), map: None, log: VecDeque::new(), keys: 0, rev: 0, last: None }
+        }
+    }
+
+    pub fn connected() -> bool {
+        STATE.lock().is_ok_and(|s| !s.devices.is_empty())
+    }
+
+    pub fn rev() -> u64 {
+        STATE.lock().map_or(0, |s| s.rev)
+    }
+
+    /// The knobs and buttons moved since the last call (the SDL thread, while a firmware runs).
+    pub fn take() -> Vec<Ctl> {
+        QUEUE.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+    }
+
+    fn note(text: String) {
+        // (the first ones in fm1.log too: is the controller seen, and what does it send)
+        static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 32 {
+            eprintln!("MIDI: {text}");
+        }
+        if let Ok(mut s) = STATE.lock() {
+            s.log.push_back((text, Instant::now()));
+            while s.log.len() > 30 {
+                s.log.pop_front();
+            }
+            s.rev += 1;
+            s.last = Some(Instant::now());
+        }
+    }
 
     pub struct Attach;
 
@@ -8790,6 +9631,7 @@ mod midi {
             if let Ok(mut target) = TARGET.lock() {
                 *target = Some(commands.clone());
             }
+            let _ = take();
             Attach
         }
     }
@@ -8798,6 +9640,9 @@ mod midi {
         fn drop(&mut self) {
             if let Ok(mut target) = TARGET.lock() {
                 *target = None;
+            }
+            if let Ok(mut s) = STATE.lock() {
+                s.keys = 0;
             }
         }
     }
@@ -8810,6 +9655,27 @@ mod midi {
                 }
             }
         }
+    }
+
+    /// For the SDL thread, only while a firmware runs (else nothing would take them).
+    fn queue(c: Ctl) {
+        if TARGET.lock().is_ok_and(|t| t.is_some()) {
+            if let Ok(mut q) = QUEUE.lock() {
+                q.push(c);
+            }
+        }
+    }
+
+    /// ALSA's name for the card a /dev/snd/midiC<card>D<n> is on, and whether it is the
+    /// device's own USB gadget (a computer playing it: its driver is f_midi).
+    fn card_name(path: &str) -> (String, bool) {
+        let card = path.rsplit('/').next().and_then(|n| n.strip_prefix("midiC")).and_then(|n| n.split('D').next()).and_then(|n| n.parse::<u32>().ok());
+        let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+        let line = card.and_then(|c| cards.lines().find(|l| l.trim_start().split_whitespace().next() == Some(&c.to_string())));
+        let gadget = line.is_some_and(|l| l.trim_end().ends_with("f_midi"));
+        // (" 3 [FM1            ]: USB-Audio - CTL-1 FM-1": the driver, then the card's name)
+        let name = line.and_then(|l| l.rsplit_once(" - ")).map(|(_, name)| name.trim().to_string());
+        (name.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string()), gadget)
     }
 
     pub fn start() {
@@ -8830,9 +9696,31 @@ mod midi {
                     let _ = thread::Builder::new().name("fm1-midi-in".into()).spawn(move || {
                         match std::fs::File::open(&path) {
                             Ok(file) => {
-                                eprintln!("MIDI: reading {path} ({})", if raw { "to the firmware's MIDI IN" } else { "notes as the panel's keys" });
-                                read(file, raw);
+                                let (name, gadget) = card_name(&path);
+                                // (a computer by way of the gadget: its notes play the keys and
+                                // the rest goes through, as before midi.ini; not a controller)
+                                let map = if gadget { Map::parse("program = thru") } else { Map::load() };
+                                eprintln!("MIDI: reading {path} ({name}; {})", if raw { "everything to the firmware's MIDI IN" } else if gadget { "the computer: notes as the panel's keys, the rest to MIDI IN" } else { "fm1/midi.ini" });
+                                if !gadget {
+                                    if let Ok(mut s) = STATE.lock() {
+                                        s.devices.push(name.clone());
+                                        s.map = Some(map.clone());
+                                        s.rev += 1;
+                                    }
+                                    note(format!("{name} connected"));
+                                }
+                                Reader::new(if raw { None } else { Some(map) }).read(file);
                                 eprintln!("MIDI: {path} closed");
+                                if !gadget {
+                                    if let Ok(mut s) = STATE.lock() {
+                                        if let Some(i) = s.devices.iter().position(|d| *d == name) {
+                                            s.devices.remove(i);
+                                        }
+                                        s.keys = 0;
+                                        s.rev += 1;
+                                    }
+                                    note(format!("{name} gone"));
+                                }
                             }
                             Err(error) => eprintln!("MIDI: {path}: {error}"),
                         }
@@ -8848,70 +9736,274 @@ mod midi {
         });
     }
 
-    fn read(mut file: std::fs::File, raw: bool) {
-        let mut buf = [0u8; 256];
-        // a message being put together: its status byte, its data so far
-        let (mut status, mut data, mut sysex) = (0u8, Vec::<u8>::new(), false);
-        loop {
-            let n = match file.read(&mut buf) {
-                Ok(0) | Err(_) => return,
-                Ok(n) => n,
-            };
-            if raw {
-                let bytes: Vec<Action> = buf[..n].iter().map(|&b| Action::Midi { b }).collect();
-                send(&bytes);
-                continue;
-            }
-            for &b in &buf[..n] {
-                match b {
-                    // real-time bytes come between any two others
-                    0xf8..=0xff => send(&[Action::Midi { b }]),
-                    0xf0 => (sysex, status) = (true, 0),
-                    0xf7 => sysex = false,
-                    0x80..=0xef | 0xf1..=0xf6 => {
-                        (sysex, status) = (false, b);
-                        data.clear();
-                    }
-                    _ if sysex || status == 0 => {}
-                    _ => {
-                        data.push(b);
-                        let want = match status & 0xf0 {
-                            0xc0 | 0xd0 => 1,
-                            0xf0 => if status == 0xf2 { 2 } else { 1 },
-                            _ => 2,
-                        };
-                        if data.len() < want {
-                            continue;
+    /// A key's name (C4 is note 60).
+    fn note_name(n: u8) -> String {
+        const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        format!("{}{}", NAMES[n as usize % 12], n as i32 / 12 - 1)
+    }
+
+    /// The panel's key (matrix id) for MIDI note `n`: F3 (53) to G5 (79), others by octaves.
+    pub fn key_of(n: u8) -> u8 {
+        let mut note = n as i32;
+        while note < 53 {
+            note += 12;
+        }
+        while note > 79 {
+            note -= 12;
+        }
+        (14 + note - 53) as u8
+    }
+
+    /// One device's messages, as its map says. None: everything goes through (FM1_MIDI=midi).
+    pub struct Reader {
+        map: Option<Map>,
+        /// each CC's last value (absolute mode), -1 before the first
+        last: [i16; 128],
+        /// buttons held by a CC (bit = button)
+        held: u16,
+        /// the last program number, -1 before the first
+        program: i16,
+        /// the panel's keys held, by MIDI note (a key can be held by two notes an octave apart)
+        notes: [u8; 41],
+    }
+
+    impl Reader {
+        pub fn new(map: Option<Map>) -> Reader {
+            Reader { map, last: [-1; 128], held: 0, program: -1, notes: [0; 41] }
+        }
+
+        fn read(&mut self, mut file: std::fs::File) {
+            let mut buf = [0u8; 256];
+            // a message being put together: its status byte, its data so far
+            let (mut status, mut data, mut sysex) = (0u8, Vec::<u8>::new(), false);
+            loop {
+                let n = match file.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                if self.map.is_none() {
+                    let bytes: Vec<Action> = buf[..n].iter().map(|&b| Action::Midi { b }).collect();
+                    send(&bytes);
+                    continue;
+                }
+                for &b in &buf[..n] {
+                    match b {
+                        // real-time bytes come between any two others
+                        0xf8..=0xff => send(&[Action::Midi { b }]),
+                        0xf0 => (sysex, status) = (true, 0),
+                        0xf7 => sysex = false,
+                        0x80..=0xef | 0xf1..=0xf6 => {
+                            (sysex, status) = (false, b);
+                            data.clear();
                         }
-                        let (kind, d0, d1) = (status & 0xf0, data[0], data.get(1).copied().unwrap_or(0));
-                        if kind == 0x90 || kind == 0x80 {
-                            // the note on the panel's 27 keys, F3 (53) to G5 (79)
-                            let mut note = d0 as i32;
-                            while note < 53 {
-                                note += 12;
+                        _ if sysex || status == 0 => {}
+                        _ => {
+                            data.push(b);
+                            let want = match status & 0xf0 {
+                                0xc0 | 0xd0 => 1,
+                                0xf0 => if status == 0xf2 { 2 } else { 1 },
+                                _ => 2,
+                            };
+                            if data.len() < want {
+                                continue;
                             }
-                            while note > 79 {
-                                note -= 12;
+                            self.message(status, &data);
+                            data.clear();
+                            if status >= 0xf0 {
+                                status = 0;
                             }
-                            let id = (14 + note - 53) as u8;
-                            if kind == 0x90 && d1 > 0 {
-                                // (and the velocity the controller's own buttons play at, as it was)
-                                send(&[Action::KeyVel { vel: d1 }, Action::Key { id, down: true }, Action::KeyVel { vel: 100 }]);
-                            } else {
-                                send(&[Action::Key { id, down: false }]);
-                            }
-                        } else {
-                            let mut bytes = vec![Action::Midi { b: status }];
-                            bytes.extend(data.iter().map(|&b| Action::Midi { b }));
-                            send(&bytes);
-                        }
-                        data.clear();
-                        if status >= 0xf0 {
-                            status = 0;
                         }
                     }
                 }
             }
+            // (unplugged: let go of what it held)
+            for id in 0..14u8 {
+                if self.held >> id & 1 != 0 {
+                    queue(Ctl::Button(id, false));
+                }
+            }
+            for id in 14..41u8 {
+                if self.notes[id as usize] > 0 {
+                    send(&[Action::Key { id, down: false }]);
+                }
+            }
+        }
+
+        /// One whole message (`data`: its one or two data bytes).
+        pub fn message(&mut self, status: u8, data: &[u8]) {
+            let Some(map) = self.map.as_ref() else { return };
+            let (kind, ch, d0, d1) = (status & 0xf0, status & 0x0f, data[0], data.get(1).copied().unwrap_or(0));
+            let mapped = status < 0xf0 && map.thru >> ch & 1 == 0 && map.channel.is_none_or(|c| c == ch);
+            let thru = |what: String| {
+                let mut bytes = vec![Action::Midi { b: status }];
+                bytes.extend(data.iter().map(|&b| Action::Midi { b }));
+                send(&bytes);
+                note(what);
+            };
+            match kind {
+                0x90 | 0x80 if mapped && map.notes => {
+                    let id = key_of(d0);
+                    let i = id as usize;
+                    if kind == 0x90 && d1 > 0 {
+                        self.notes[i] = self.notes[i].saturating_add(1);
+                        // (and the velocity the controller's own buttons play at, as it was)
+                        send(&[Action::KeyVel { vel: d1 }, Action::Key { id, down: true }, Action::KeyVel { vel: 100 }]);
+                        note(format!("{} {d1}", note_name(d0)));
+                    } else if self.notes[i] > 0 {
+                        self.notes[i] -= 1;
+                        if self.notes[i] == 0 {
+                            send(&[Action::Key { id, down: false }]);
+                        }
+                    }
+                    if let Ok(mut s) = STATE.lock() {
+                        s.keys = (14..41).filter(|&k| self.notes[k] > 0).fold(0, |a, k| a | 1 << (k - 14));
+                        s.rev += 1;
+                    }
+                }
+                // aftertouch: the held key (poly) or every held key (channel)
+                0xa0 if mapped && map.notes => {
+                    let id = key_of(d0);
+                    if self.notes[id as usize] > 0 {
+                        send(&[Action::Pressure { id, vel: d1.max(1) }]);
+                    }
+                }
+                0xd0 if mapped && map.notes => {
+                    let held: Vec<Action> = (14..41u8).filter(|&k| self.notes[k as usize] > 0).map(|id| Action::Pressure { id, vel: d0.max(1) }).collect();
+                    send(&held);
+                }
+                0xb0 if mapped && map.cc[d0 as usize].0 != To::Thru => {
+                    let (to, mode) = map.cc[d0 as usize];
+                    let last = std::mem::replace(&mut self.last[d0 as usize], d1 as i16);
+                    match to {
+                        To::Knob(k) => match KNOBS[k].1 {
+                            Some(enc) => {
+                                let clicks = match mode {
+                                    Mode::Abs if last < 0 => 0,
+                                    Mode::Abs => d1 as i32 - last as i32,
+                                    Mode::Rel1 => if d1 < 64 { d1 as i32 } else { d1 as i32 - 128 },
+                                    Mode::Rel2 => d1 as i32 - 64,
+                                    Mode::Rel3 => if d1 & 64 != 0 { -((d1 & 63) as i32) } else { d1 as i32 },
+                                };
+                                if clicks != 0 {
+                                    queue(Ctl::Enc(enc, clicks));
+                                }
+                                note(format!("CC{d0} {d1}  {} {clicks:+}", KNOBS[k].0));
+                            }
+                            None => {
+                                // MASTER: where the value is (relative: 8 of 1023 a click)
+                                let value = match mode {
+                                    Mode::Abs => Some((d1 as u32 * 1023 / 127) as u16),
+                                    _ => None,
+                                };
+                                let step = match mode {
+                                    Mode::Abs => 0,
+                                    Mode::Rel1 => if d1 < 64 { d1 as i32 } else { d1 as i32 - 128 },
+                                    Mode::Rel2 => d1 as i32 - 64,
+                                    Mode::Rel3 => if d1 & 64 != 0 { -((d1 & 63) as i32) } else { d1 as i32 },
+                                };
+                                match value {
+                                    Some(v) => queue(Ctl::Master(v)),
+                                    None => queue(Ctl::MasterBy(step * 8)),
+                                }
+                                note(format!("CC{d0} {d1}  MASTER"));
+                            }
+                        },
+                        To::Button(id) => {
+                            let down = d1 >= 64;
+                            if down != (self.held >> id & 1 != 0) {
+                                self.held ^= 1 << id;
+                                queue(Ctl::Button(id, down));
+                            }
+                            note(format!("CC{d0} {d1}  {}", BUTTONS[id as usize]));
+                        }
+                        To::Thru => {}
+                    }
+                }
+                // a program change turns PRESETS by how far the number moved
+                0xc0 if mapped && map.program => {
+                    let last = std::mem::replace(&mut self.program, d0 as i16);
+                    let clicks = if last < 0 { 0 } else { (d0 as i32 - last as i32 + 192) % 128 - 64 };
+                    if clicks != 0 {
+                        queue(Ctl::Enc(6, clicks));
+                    }
+                    note(format!("PC {}  PRESETS {clicks:+}", d0 as u32 + 1));
+                }
+                0xb0 => thru(format!("CC{d0} {d1}  thru")),
+                0xe0 => thru(format!("bend {:+}", ((d1 as i32) << 7 | d0 as i32) - 8192)),
+                0xc0 => thru(format!("PC {}  thru", d0 as u32 + 1)),
+                0x90 | 0x80 => {
+                    let on = kind == 0x90 && d1 > 0;
+                    let mut bytes = vec![Action::Midi { b: status }];
+                    bytes.extend(data.iter().map(|&b| Action::Midi { b }));
+                    send(&bytes);
+                    if on {
+                        note(format!("ch{} {} {d1}  thru", ch + 1, note_name(d0)));
+                    }
+                }
+                _ => {
+                    let mut bytes = vec![Action::Midi { b: status }];
+                    bytes.extend(data.iter().map(|&b| Action::Midi { b }));
+                    send(&bytes);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A controller's bytes through the default map: what goes to the firmware and what to
+        /// the SDL thread.
+        #[test]
+        fn default_map() {
+            let (tx, rx) = mpsc::channel();
+            let _attach = Attach::to(&tx);
+            let bytes: &[u8] = &[
+                0x90, 60, 100, 0x80, 60, 0, // C4 down, up
+                0xb0, 74, 10, 74, 13, // KNOB1: the first sets where it is, then +3 (running status)
+                0xf8, // a clock between messages
+                71, 20, 71, 18, // KNOB2: first, then -2
+                76, 64,      // MASTER at 64 of 127
+                64, 127,     // the sustain pedal: thru
+                0xc0, 4, 0xc0, 6, // programs 5 then 7: PRESETS +2
+                0x99, 36, 100, // drums on 10: thru
+                0xf0, 0x7e, 0x01, 0xf7, // sysex: dropped
+                0xd0, 50, // channel pressure, nothing held: nothing
+                0x90, 41, 90, 0xa0, 41, 30, // F2 (an octave up: F3) and its pressure
+                0xe0, 0, 0x40, // bend: thru
+            ];
+            let path = std::env::temp_dir().join(format!("fm1-midi-test-{}", std::process::id()));
+            std::fs::write(&path, bytes).unwrap();
+            Reader::new(Some(Map::parse(DEFAULT))).read(std::fs::File::open(&path).unwrap());
+            let _ = std::fs::remove_file(&path);
+            let sent: Vec<Action> = rx.try_iter().map(|c| match c {
+                Cmd::Action(a) => a,
+                Cmd::Stop => panic!("stop"),
+            }).collect();
+            let m = |b: &[u8]| b.iter().map(|&b| Action::Midi { b }).collect::<Vec<_>>();
+            let mut want = vec![Action::KeyVel { vel: 100 }, Action::Key { id: 21, down: true }, Action::KeyVel { vel: 100 }, Action::Key { id: 21, down: false }];
+            want.extend(m(&[0xf8]));
+            want.extend(m(&[0xb0, 64, 127]));
+            want.extend(m(&[0x99, 36, 100]));
+            want.extend([Action::KeyVel { vel: 90 }, Action::Key { id: 14, down: true }, Action::KeyVel { vel: 100 }, Action::Pressure { id: 14, vel: 30 }]);
+            want.extend(m(&[0xe0, 0, 0x40]));
+            // (unplugged at the end of the file: F3 let go)
+            want.push(Action::Key { id: 14, down: false });
+            assert_eq!(sent, want);
+            assert_eq!(take(), vec![Ctl::Enc(2, 3), Ctl::Enc(3, -2), Ctl::Master(515), Ctl::Enc(6, 2)]);
+        }
+
+        #[test]
+        fn parse() {
+            let map = Map::parse("mode = rel2\ncc 20 = KNOB1\ncc 21 = SAVE abs\ncc 22 = MASTER rel1\nchannel = 2\nthru_channels = 9, 10\nprogram = thru\ncc 200 = KNOB2\n");
+            assert_eq!(map.cc[20], (To::Knob(3), Mode::Rel2));
+            assert_eq!(map.cc[21], (To::Button(9), Mode::Abs));
+            assert_eq!(map.cc[22], (To::Knob(7), Mode::Rel1));
+            assert_eq!(map.cc[74], (To::Thru, Mode::Abs));
+            assert_eq!((map.channel, map.thru, map.program, map.notes), (Some(1), 0x300, false, true));
+            assert_eq!(key_of(60), 21);
+            assert_eq!(key_of(100), 14 + 100 - 24 - 53);
         }
     }
 }
@@ -9138,7 +10230,9 @@ mod evin {
 
     impl Default for Conf {
         fn default() -> Conf {
-            Conf { f1: 59, f2: 60, slider: 1, slider_play: 0, sdl_f1: 0, sdl_f2: 1, leds: "on".into(), led_f1: 9, led_f2: 8 }
+            // (the Smart Pro has no F1/F2: SDL's buttons 0 and 1 are others there)
+            let (sdl_f1, sdl_f2) = if crate::dev::smart_pro() { (254, 255) } else { (0, 1) };
+            Conf { f1: 59, f2: 60, slider: 1, slider_play: 0, sdl_f1, sdl_f2, leds: "on".into(), led_f1: 9, led_f2: 8 }
         }
     }
 

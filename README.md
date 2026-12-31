@@ -8,23 +8,25 @@
 Load your own firmware from the SD card, or browse and install firmwares from
 [The Firmware Hub](https://thefirmwarehub.com) right on the device.
 
-[![Release](https://img.shields.io/badge/release-v1.1.1-42f5f5?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.2.0-42f5f5?style=flat-square)](CHANGELOG.md)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-5fe3a1?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-KNULLI%20%C2%B7%20Brick%20%2F%20Brick%20Pro-f2c46d?style=flat-square)](#install)
+[![Platform](https://img.shields.io/badge/platform-KNULLI%20%C2%B7%20Brick%20%2F%20Brick%20Pro%20%2F%20Smart%20Pro-f2c46d?style=flat-square)](#install)
 [![Rust](https://img.shields.io/badge/rust-stable-ff7a59?style=flat-square)](docs/building.md)
 [![Firmwares tested](https://img.shields.io/badge/firmwares%20tested-11-a39a94?style=flat-square)](#compatibility)
 
-[Install](#install) · [Features](#features) · [Controls](#controls) · [Compatibility](#compatibility) · [Build](#build-from-source) · [Docs](#documentation) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Features](#features) · [MIDI](#connecting-midi) · [Controls](#controls) · [Compatibility](#compatibility) · [Build](#build-from-source) · [Docs](#documentation) · [Changelog](CHANGELOG.md)
 
 </div>
 
 ---
 
-FM-1 for the TrimUI Brick is a KNULLI port that turns the Brick and Brick Pro into an M-VAVE
-FM-1. It runs the synth's firmware on its own engine, `fm1-eng`, which translates FM-1 code to
+FM-1 for the TrimUI Brick is a KNULLI port that turns the Brick, the Brick Pro and the TrimUI
+Smart Pro into an M-VAVE FM-1. It runs the synth's firmware on its own engine, `fm1-eng`, which translates FM-1 code to
 ARM64 on the fly, so ten of the eleven firmwares tested run at full speed, at their real 240 MHz
 clock. Around the FM-1's screen it draws the synth's panel: its 14 buttons with their LEDs, its
-knobs, and a keyboard you play with the D-pad and face buttons.
+knobs, and a keyboard you play with the D-pad and face buttons. On the Smart Pro the FM-1's
+screen fills the middle of the 1280x720 display, enlarged with smooth edges, with the controls on
+both sides.
 
 > **No firmware is included.** You bring your own `.fwsc` packages, or download them through the
 > HUB tab straight from their makers' releases.
@@ -34,7 +36,8 @@ knobs, and a keyboard you play with the D-pad and face buttons.
 ### Local and remote firmware
 
 - **LOCAL:** drop `.fwsc` update packages into `ports/fm1/firmware/` and they appear in the
-  picker, each with the picture of its own screen as you last left it.
+  picker, each with the picture of its own screen as you last left it. Files copied in, replaced
+  or deleted while FM-1 runs are picked up by themselves.
 - **HUB (remote):** the HUB tab lists every FM-1 firmware on
   [The Firmware Hub](https://thefirmwarehub.com), with its maker, version, licence and
   description. Press A and the port downloads the package from the maker's GitHub release,
@@ -58,19 +61,33 @@ knobs, and a keyboard you play with the D-pad and face buttons.
 - **Zoom:** R2 + SELECT shows the FM-1's screen alone, as big as it fits.
 - **Brick Pro:** the sticks turn the knobs, F1 goes back to the picker, F2 latches, and the
   slider switches between PLAY and NAVIGATE.
+- **Smart Pro:** the same zip on a TrimUI Smart Pro: the FM-1's screen fills the height of its
+  1280x720 display, enlarged with smooth edges, its sticks turn the knobs, and in KEYS each note
+  is drawn where its button is.
 - **Your own layout per firmware:** remap any button in an on-device editor, saved next to the
   firmware's save.
 
 ### Sound and MIDI
 
-- **USB MIDI keyboard:** plug one into the Brick and play the firmware.
+- **USB MIDI keyboard or controller:** plug one into the Brick and play the firmware. Notes play
+  the keys with their velocity, knobs (MIDI CCs) turn the FM-1's eight knobs and can hold its
+  buttons, as `fm1/midi.ini` says, and program changes turn PRESETS.
+- **A real FM-1 as the controller:** with [CTL-1](https://github.com/charlesvestal/fm1-ctl) on an
+  FM-1, its keys, knobs and PRESETS play the firmware on the Brick, with no setup. Flash the FM-1
+  once and try firmware after firmware on the Brick from the FM-1's own panel
+  ([how](docs/midi.md#use-case-try-firmwares-on-the-brick-play-them-on-the-fm-1)).
+- **MIDI view:** while a controller is plugged in, the on-screen buttons make room for the FM-1's
+  screen at 768x768 and a panel with the knobs and their CCs, the latest messages and the held keys.
 - **The Brick as a USB MIDI instrument:** connected to a computer, it shows up as "FM-1 Brick",
   and a DAW plays it.
 - **USB audio to the computer:** record the Brick's sound over the same cable.
 - **USB DAC or headphones:** send the sound to a USB-C DAC instead of the Brick's output, or to
   both at once.
-- **Latency setting:** Balanced, Stable (for firmwares that click) or Fast (about 25 ms less
-  delay).
+- **Latency setting:** Balanced, Stable (for firmwares that click, such as Baud Girl) or Fast
+  (about 25 ms less delay).
+
+How to cable a controller and a computer, the CTL-1 setup and `midi.ini`:
+[docs/midi.md](docs/midi.md).
 
 ## Screenshots
 
@@ -91,6 +108,23 @@ knobs, and a keyboard you play with the D-pad and face buttons.
 <td><img src="docs/images/ui/zoom.png" alt="Zoom: the FM-1's screen alone"></td>
 <td><img src="docs/images/ui/menu.png" alt="The port menu"></td>
 </tr>
+<tr>
+<td><img src="docs/images/ui/midi.png" alt="The MIDI view: the FM-1's screen at 768x768, the controller's knobs, messages and keys"></td>
+<td></td>
+</tr>
+</table>
+
+On the Smart Pro:
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/smart-pro/play-knobs.png" alt="The Smart Pro's play screen with the knobs"></td>
+<td width="50%"><img src="docs/images/smart-pro/play-keys.png" alt="The Smart Pro's play screen with the KEYS notes where its buttons are"></td>
+</tr>
+<tr>
+<td><img src="docs/images/smart-pro/midi.png" alt="The Smart Pro's MIDI view"></td>
+<td></td>
+</tr>
 </table>
 
 <sub>The screens are drawn by the port itself (`FM1_RENDER`), with a made-up synth screen where a
@@ -101,9 +135,11 @@ artwork's scene ([port/art/cover.py](port/art/cover.py)).</sub>
 
 ## Install
 
-You need a TrimUI Brick or Brick Pro running [KNULLI](https://knulli.org).
+You need a TrimUI Brick, Brick Pro or Smart Pro running [KNULLI](https://knulli.org). The same zip
+works on all of them: the port takes the Smart Pro's layout when the display is 16:9
+(`FM1_DEVICE` sets it by hand, [docs/configuration.md](docs/configuration.md)).
 
-1. Download `FM-1-Brick-v1.1.1.zip` from the [latest release](../../releases/latest).
+1. Download `FM-1-Brick-v1.2.0.zip` from the [latest release](../../releases/latest).
 2. Unzip it onto the SD card's `roms/` share, so that you get `roms/ports/FM-1.sh` and
    `roms/ports/fm1/`. On the device the folder is `/userdata/roms/ports`.
 3. Put your firmware packages (`.fwsc`) into `roms/ports/fm1/firmware/`, or skip this step and
@@ -122,6 +158,21 @@ The port keeps its saves, logs and settings in `ports/fm1/`
 ([docs/configuration.md](docs/configuration.md)). To update, replace `FM-1.sh` and
 `fm1/fm1-brick`; your firmware and saves stay as they are.
 
+## Connecting MIDI
+
+On a Brick Pro, each of its two USB-C ports has its own job:
+
+| Port | Plug in | For |
+|---|---|---|
+| on the back | an FM-1 with CTL-1 (its USB-C cable), a USB MIDI keyboard (an OTG adapter for a USB-A plug), or a USB DAC | playing the Brick from a controller; the Brick is USB host |
+| lower (the charging port) | a computer, with a USB-C data cable | "FM-1 Brick" as a MIDI instrument and audio input in a DAW, and charging |
+
+Both can be used at the same time. Plug a controller in before or after starting FM-1; the MIDI
+view comes up when it is found. A controller in the lower port, or a computer in the back port,
+does nothing. Tested on a Brick Pro with an FM-1 running CTL-1 and a Mac; the Brick and the Smart
+Pro have not been tried with a controller yet. Everything else:
+[docs/midi.md](docs/midi.md).
+
 ## Controls
 
 | Brick | Nothing held (KNOBS) | Tap R2 (KEYS) | Hold L2 (FUNCTION) | Hold R2 | Hold L2 + R2 |
@@ -136,6 +187,10 @@ MENU opens the port menu (help, customize buttons, mode, view, latency, sound, b
 firmwares). Hold L2 or R2 for a moment and a map of that layer appears. The full reference,
 including per-firmware layouts, is in [port/CONTROLS.md](port/CONTROLS.md).
 
+On the Smart Pro the buttons are the same, without F1/F2 (MENU's "Back to the firmwares" does
+F1's job) and without stick clicks. Its sticks turn KNOB1–4, and in KEYS each note is drawn where
+its button is.
+
 ## Compatibility
 
 Measured on a Brick (KNULLI, 1.8 GHz while the port runs) with the PGO-built port: 60 s of played
@@ -146,7 +201,8 @@ notes each, steady state from 20 s after the firmware was chosen, every firmware
 |---|---|---|---|
 | SHRUB v1.92 | 1.000 | 0 | ✅ |
 | new SHRUB | 1.000 | 0 | ✅ |
-| Baud Girl FM-1+VA v102 | 0.990 | 3 | ✅ |
+| SHRUB V2.90 | 1.000 | 0 | ✅ (72 % CPU) |
+| Baud Girl FM-1+VA v102 | 0.990 | 3 | ✅ set Latency to Stable (below) |
 | stock FM-1_015 | 0.994 | 2 | ✅ |
 | Hortator 1.0.1 | 1.000 | 0 | ✅ |
 | Felucca 1.8.5 | 1.000 | 0 | ✅ |
@@ -155,6 +211,16 @@ notes each, steady state from 20 s after the firmware was chosen, every firmware
 | OberVave 3.9 | 0.999 | 0 | ✅ |
 | X0X 1.3.1 | 0.999 | 0 | ✅ (at 97–98 % CPU) |
 | Melodee 1.6.1 | 0.867 | 0 | ⚠️ does not keep up yet |
+
+**Clicks in a firmware?** Open the port menu (MENU) and set **Latency** to **Stable**: a bigger
+audio buffer that rides over the moments where the firmware briefly runs behind. It takes effect
+when a firmware next starts and adds about 60 ms of delay. This takes away the clicks Baud Girl
+(FM-1+VA v102) has with the default, Balanced. With sound on a Brick Pro (2026-12-31), the port
+plays Baud Girl at 0.994x, SHRUB 2026-12-13 at 0.873x and the other SHRUBs at 1.000x.
+
+The Smart Pro has the Brick's chip. Its layout was tried on one Smart Pro (the Smart Pro S is
+untested); there, the LCD's smoothing also takes time, and the heaviest firmwares can drop sound.
+`FM1_MHZ=180` in `FM-1.sh` runs the FM-1 slower and can help.
 
 A firmware from the hub that was never run here is marked "untested here". If it draws nothing
 and plays nothing for 20 s, the port stops it and marks it "does not run". See
@@ -180,7 +246,8 @@ and `FM1_TEST_SCRIPT` drives it from a script ([docs/testing.md](docs/testing.md
 
 | Document | What it covers |
 |---|---|
-| [port/CONTROLS.md](port/CONTROLS.md) | Every control, the port menu, per-firmware layouts, MIDI and USB audio |
+| [port/CONTROLS.md](port/CONTROLS.md) | Every control, the port menu, the Smart Pro, per-firmware layouts, USB audio |
+| [docs/midi.md](docs/midi.md) | MIDI: cabling, a real FM-1 with CTL-1, the MIDI view, `midi.ini`, the computer link, troubleshooting |
 | [docs/hub.md](docs/hub.md) | The Firmware Hub client and the rules it follows |
 | [docs/configuration.md](docs/configuration.md) | `FM1_*` switches and the files in `fm1/` |
 | [docs/what-we-built.md](docs/what-we-built.md) | What this project adds to fm1-emu and what makes it fast |
@@ -196,8 +263,15 @@ and `FM1_TEST_SCRIPT` drives it from a script ([docs/testing.md](docs/testing.md
 **Does this include any firmware?** No. The repository and the release contain no firmware, no
 saves and nothing made from firmware. Load packages you got from their makers, or use the HUB tab.
 
-**Does it work on other handhelds?** It is built for the TrimUI Brick and Brick Pro on KNULLI
-(1024 × 768, Cortex-A53). Other ARM64 Linux handhelds with SDL2 may work but are untested.
+**Does it work on other handhelds?** It is built for the TrimUI Brick and Brick Pro (1024 × 768)
+and the TrimUI Smart Pro (1280 × 720) on KNULLI, all Cortex-A53. Other ARM64 Linux handhelds with
+SDL2 may work but are untested.
+
+**Can I try firmwares without flashing my FM-1 each time?** Yes: put CTL-1 on the FM-1 once,
+plug it into the Brick, and play every firmware on the Brick from the FM-1's keys and knobs,
+switching in seconds ([docs/midi.md](docs/midi.md#use-case-try-firmwares-on-the-brick-play-them-on-the-fm-1)).
+Check a firmware on the hardware before you keep it there: this is emulation, and a few of the
+firmwares tested do not keep up yet.
 
 **Is it the real firmware or a recreation?** The real firmware, emulated: the port runs the
 firmware's own code on an emulated FM-1. It starts from Joakim Eriksson's
@@ -219,6 +293,11 @@ Security issues: see [SECURITY.md](SECURITY.md).
   someone else's. That covers the `fm1-eng` engine, the Brick port and its UI, preset carry-over,
   per-firmware layouts, the Firmware Hub client, the test tools, the device model, and all
   changes to fm1-emu recorded in the patch files.
+- **nullband**: the Smart Pro's layout, its LCD smoothing (`engine/port/smooth.rs`) and its
+  buttons, from <https://github.com/nullband/fm1-smart-pro>, taken in with their agreement.
+- **AMD FidelityFX Super Resolution 1**, MIT licence, © 2021 Advanced Micro Devices: the Smart
+  Pro's LCD smoothing follows its EASU and RCAS filters, written anew for the CPU
+  (`licenses/FidelityFX-FSR-LICENSE`; the release includes it).
 - **fm1-emu** by Joakim Eriksson, MIT licence, © 2026 Joakim Eriksson:
   <https://github.com/joakimeriksson/fm1-emu>. The engine reuses its `fm1-isa` crate unchanged and
   builds on `fm1-core` and `fm1-soc`, with the changes recorded in
@@ -234,5 +313,5 @@ Security issues: see [SECURITY.md](SECURITY.md).
   (<https://aliencharm.github.io/Roam-FM1/>); none of its code is used.
 - Rust crates: `sdl2`, `sha2`, `font8x8`, and `libc` in the engine.
 
-M-VAVE, FM-1, TrimUI, Brick and KNULLI are names of their owners. This project is not affiliated
+M-VAVE, FM-1, TrimUI, Brick, Smart Pro and KNULLI are names of their owners. This project is not affiliated
 with or endorsed by any of them.

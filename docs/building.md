@@ -11,7 +11,7 @@ profiles and logs.
 |---|---|
 | `engine/core-vs-upstream-80943d6.patch` | Turns upstream fm1-emu `80943d6` into the port's core |
 | `engine/fm1-eng/` | The engine: its crates, tools, and `engine-api.patch` for its own upstream copy |
-| `engine/port/` | The port's files: `main.rs`, `Cargo.toml`, `eng-Cargo.toml`, `build.sh`, `zig-link`, `zig-link-gen`, `Cargo.lock`, `font/` |
+| `engine/port/` | The port's files: `main.rs`, `smooth.rs` (the Smart Pro's LCD smoothing), `Cargo.toml`, `eng-Cargo.toml`, `build.sh`, `zig-link`, `zig-link-gen`, `Cargo.lock`, `font/` |
 | `port/FM-1.sh` | The launcher |
 | `port/art/`, `port/gameinfo.xml` | Ports-list artwork and its entry |
 | `tools/package-release.sh` | Makes the release zip |
@@ -37,7 +37,7 @@ build/
   upstream/    git clone of https://github.com/joakimeriksson/fm1-emu at 80943d6
   core/        the port's core: upstream 80943d6 + engine/core-vs-upstream-80943d6.patch
   eng/         the engine: engine/fm1-eng/ (+ vendor/ made by tools/vendor.sh)
-  port/        the port build tree (engine/port/ files, src/main.rs, core -> ../core)
+  port/        the port build tree (engine/port/ files, src/main.rs and smooth.rs, core -> ../core)
   sdl-arm64/   Debian's arm64 libSDL2, for link metadata only
 ```
 
@@ -63,7 +63,7 @@ cp -R ../engine/fm1-eng eng
 mkdir -p port/src port/eng
 cp ../engine/port/Cargo.toml ../engine/port/Cargo.lock ../engine/port/build.sh ../engine/port/zig-link ../engine/port/zig-link-gen port/
 cp ../engine/port/eng-Cargo.toml port/eng/Cargo.toml
-cp ../engine/port/main.rs port/src/main.rs
+cp ../engine/port/main.rs ../engine/port/smooth.rs port/src/
 cp -R ../engine/port/font port/src/font
 ln -s ../core port/core
 
@@ -159,6 +159,7 @@ ports/fm1/gameinfo.xml, cover.png, marquee.png   (ports-list entry and artwork)
 ports/fm1/firmware/README.txt      (put .fwsc packages here)
 ports/fm1/LICENSE.txt              (this repository's MIT licence)
 ports/fm1/LICENSE-fm1-emu.txt      (fm1-emu's MIT licence, required with the binary)
+ports/fm1/LICENSE-FidelityFX-FSR.txt (AMD's MIT licence: the Smart Pro's LCD smoothing follows FSR 1)
 ports/fm1/OFL-Barlow.txt, OFL-PressStart2P.txt
 ```
 

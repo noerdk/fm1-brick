@@ -118,7 +118,7 @@ Threads:
 | `fm1-emu` | One per machine. It builds the machine, runs core 0 on the engine in steps of 100,000 instructions, paces the run against the audio queue, and sends LCD frames (at most 30 a second) |
 | core 1 worker | Core 1 on its engine. Pinned to its own CPU by `FM1_CORE1_CPU` |
 | `fm1-hub`, `fm1-get` | Reading the hub's list and downloading packages, through a `curl` or `wget` process |
-| `fm1-midi` | Reads `/dev/snd/midiC*D*`. A USB MIDI keyboard plays the panel's keys; so does a computer on the USB-C port (the "FM-1 Brick" gadget `FM-1.sh` sets up) |
+| `fm1-midi` | Reads `/dev/snd/midiC*D*`. A USB MIDI keyboard or controller plays the panel's keys, and its CCs turn the knobs and hold the buttons as `fm1/midi.ini` says (by way of the SDL thread, so the port's own controls and the MIDI view know where they are); a computer on the USB-C port (the "FM-1 Brick" gadget `FM-1.sh` sets up) plays the keys, and the rest goes to MIDI IN |
 | `fm1-usbaudio` | Feeds a copy of the audio to `aplay` on the USB audio gadget's sound card, for a computer on the USB-C port to record; a 120 ms ring, oldest dropped first |
 
 Features:

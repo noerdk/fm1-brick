@@ -7,6 +7,102 @@ All notable changes to FM-1 for the TrimUI Brick. The format follows
 Releases before 1.1.1 were made while the project was developed in a private repository. Their
 entries are kept here as history; 1.1.1 is the first release from this repository.
 
+## [1.2.0] - 2026-12-31
+
+### Added
+- The TrimUI Smart Pro (1280x720), from nullband's fork
+  ([nullband/fm1-smart-pro](https://github.com/nullband/fm1-smart-pro)). One binary serves both
+  handhelds: the port takes the Smart Pro's layout on a 16:9 display, or as `FM1_DEVICE` says.
+  On the Smart Pro:
+  - The FM-1's screen at 3x, the full height, in the middle, with the controls on both sides.
+  - The screen is enlarged with smooth edges (`engine/port/smooth.rs`, after AMD's FSR 1 under
+    its MIT licence, now in the release).
+  - Barlow for all text, the KEYS notes where the Smart Pro's buttons are, and no F1/F2 or stick
+    clicks in the help, the editor or the button map (the Smart Pro has none).
+- `FM1_DEVICE` (`smartpro` or `brick`) and a `Device:` line in `fm1.log`.
+- MIDI CC support for USB MIDI controllers. `fm1/midi.ini` (written with the defaults the first
+  time a controller is found) maps CCs to the FM-1's eight knobs (absolute or one of three
+  relative modes) and its 14 buttons; program changes turn PRESETS, aftertouch presses the held
+  keys, and listed channels (10 at first) and every CC not mapped go to the firmware's MIDI IN.
+  The defaults are those of [CTL-1](https://github.com/charlesvestal/fm1-ctl), so a real FM-1
+  running CTL-1 plays the Brick: keys, knob banks A and B, PRESETS and drums.
+- The MIDI view: while a controller is plugged in, the FM-1's screen as big as it fits and, in
+  place of the on-screen buttons, the controller's knobs and their CCs, its latest messages and
+  the keys it holds. It comes and goes with the controller; View in the port menu cycles it with
+  the other two, and `midi_view = off` in `ui.ini` keeps it from coming by itself.
+- The picker notices the firmware folder changing while FM-1 runs: a `.fwsc` copied in, replaced
+  or deleted (over SSH, or on the SD card's share) is listed within a few seconds while the picker
+  is shown, and at once on the way back from a firmware. A file still being copied is left until
+  it holds still for 2 s, and a package replaced under the same name is booted again, not the
+  copy booted ahead from the old file. The panels about one firmware (info, delete, carry-over)
+  are never changed under you.
+- The first 32 MIDI messages and what each did go to `fm1.log` (`MIDI: CC74 52  KNOB1 +3`).
+- [docs/midi.md](docs/midi.md): which cable goes in which port, a real FM-1 with CTL-1 (and
+  using it to try firmware after firmware on the Brick without flashing the FM-1), the MIDI
+  view, `midi.ini`, the computer link and what to look for when nothing happens; a Smart Pro
+  section in `port/CONTROLS.md`.
+
+### Changed
+- The computer link keeps working as before with a controller plugged in: what a computer sends
+  over the "FM-1 Brick" device plays the keys and goes to MIDI IN, without `midi.ini`, and does not
+  count as a controller for the MIDI view.
+- `FM-1.sh` sets `XDG_RUNTIME_DIR` to `/var/run` when it is not set, so FM-1 started from a shell
+  over SSH has sound (EmulationStation sets it; without it PipeWire cannot be reached and the
+  port played nothing).
+- Taken in from the fork with these differences: the Brick's layout, fonts and buttons are
+  unchanged (its screens render byte for byte as in 1.1.1); the sound setting keeps its saved
+  name (`output = brick` in `ui.ini`), and only the menu shows "Smart Pro". The fork's
+  `#[inline(never)]` on the engine's `ensure_mem` is not taken in; the engine is unchanged.
+
+### Tested
+- On the Mac: every screen the port renders (`FM1_RENDER`: play, KEYS, FUNCTION, help, zoom,
+  menu), the picker (LOCAL, info, HUB, no firmware, the first-run help) and the button editor,
+  for both devices. The Brick's are byte for byte 1.1.1's, the Smart Pro's byte for byte the
+  fork's.
+- On the Mac, MIDI: the reader's unit tests (`cargo test midi::`: notes, running status, clocks,
+  sysex, the knob CCs, MASTER, program changes, drums and bend through, aftertouch, the parse of
+  `midi.ini`), and a firmware played from a FIFO standing in for a controller, on both layouts:
+  the MIDI view came when it was opened and went when it closed.
+- On a Brick Pro, with MIDI: the release's PGO profile trained on this code (5 firmwares, 60 s
+  each, a stand-in controller on a FIFO for the first 30 s; 0 hash mismatches), the MIDI view
+  coming and going with it on the device, and every firmware at 1.1.1's speed or better, 60 s of
+  played notes each (1.1.1 in brackets): FM-1+VA 1.00x, 76%, 1 missed (1.00x, 76%, 2), SHRUB 12-12
+  1.00x, 65% (1.00x, 67%), SHRUB 12-13 0.91x (0.89x), SHRUB V2.68 1.01x, 93% (1.02x, 94%), SHRUB
+  v1.92 1.01x, 97% (1.01x, 99%), SHRUB V2.90 1.00x, 71%, 0 missed (the same).
+- On a Brick Pro, an FM-1 running CTL-1 in the back USB-C port and a Mac in the lower one at the
+  same time: the Brick found "CTL-1 FM-1" and came up in the MIDI view, its keys played with their
+  velocity and its PRESETS knob turned the presets; the Mac's notes played the keys, and its CC 74
+  and program change went to the firmware's MIDI IN. CTL-1's knob CCs on a device are not checked
+  yet (the reader's handling of them is, in the unit tests and from the FIFO).
+- The speed runs above were made without sound reaching the speaker (the test script lacked
+  `XDG_RUNTIME_DIR`; the emulator still made all its audio, and both builds ran the same way).
+  Again with sound, on a Brick Pro, the release binary against 1.1.1's, 60 s of played notes each:
+  FM-1+VA v102 0.994x (1.1.1: 0.992x), SHRUB 2026-12-12 1.000x (1.000x), SHRUB 2026-12-13 0.873x
+  (0.848x), SHRUB V2.68 1.000x (0.999x), SHRUB v1.92 1.000x (0.973x), SHRUB V2.90 0.999x (1.000x).
+- The firmware folder's watch on the Mac (a file copied in while the picker is shown, while a
+  firmware plays, and replaced under the same name) and on a Brick Pro (a file copied in while
+  the picker is shown: listed within seconds). The release binary was built after it, from the
+  same PGO profile; only the picker's own code is outside the profile, and the speeds with sound
+  above are this binary's.
+- Baud Girl (FM-1+VA v102) with sound, 2 minutes each: Balanced let the Brick's audio queue run
+  dry 15 times (71 ms in all), Stable 5 times (16 ms); 11 late refills by the firmware with both.
+  By ear on a Brick Pro, Stable takes away the clicks heard with Balanced.
+
+### Known issues
+- Baud Girl (FM-1+VA v102) clicks now and then with the default Latency (Balanced). **Fix:** in
+  the port menu (MENU), set Latency to **Stable**; it takes effect when a firmware next starts,
+  and costs about 60 ms more delay (a buffer twice as big, and 40 ms more lead). Latency is one
+  setting for every firmware for now; a later release keeps it per firmware, and works on the
+  moments where the firmware itself runs late.
+- SHRUB 2026-12-13 runs below real time (about 0.87x with sound).
+- The Smart Pro, and a MIDI controller on a Brick or Smart Pro, have not been tried by us on a
+  device with this release (the Smart Pro layout is nullband's, tried on one Smart Pro).
+- The others are as in 1.1.1.
+- On a Brick Pro, before MIDI: a PGO profile trained on the Smart Pro code (5 firmwares, 60 s
+  each, 0 hash mismatches), and every firmware at 1.1.1's speed: FM-1+VA 1.00x (76% of a core),
+  SHRUB 12-12 1.00x, SHRUB V2.68 1.00x, SHRUB v1.92 1.00x, SHRUB 12-13 0.91x (1.1.1: 0.89-0.92x),
+  and the new SHRUB V2.90 1.00x (72%, 0 missed).
+
 ## [1.1.1] - 2026-12-30
 
 ### Changed
@@ -144,4 +240,5 @@ newest work is listed first.
 - Upstream fm1-emu has 72 commits since the core this release is built on (`59842ca`); they are
   not merged yet.
 
+[1.2.0]: ../../releases/tag/v1.2.0
 [1.1.1]: ../../releases/tag/v1.1.1
