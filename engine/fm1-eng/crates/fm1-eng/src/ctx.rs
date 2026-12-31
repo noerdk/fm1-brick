@@ -82,6 +82,10 @@ pub struct Ctx {
     /// (M2b, core 1's engine) the pc of the job's probe for a polling loop (`par::ParBus::probe`;
     /// u32::MAX: none): checkpoints whose target is it call the event stub
     pub probe_pc: u64,   // 312
+    /// (wait skip) the wait helper (`engine::h_wait`), and the loops' cool-down bytes (one a
+    /// loop, by index: rounds the back edge leaves the helper out)
+    pub wait_fn: u64,    // 320
+    pub wait_cool: u64,  // 328
 }
 
 pub const O_REGS: u32 = 0;
@@ -98,6 +102,8 @@ pub const O_FNS: u32 = 168;
 pub const O_PEND: u32 = 296;
 pub const O_REQ: u32 = 304;
 pub const O_PROBE: u32 = 312;
+pub const O_WAIT_FN: u32 = 320;
+pub const O_WAIT_COOL: u32 = 328;
 
 impl Default for Ctx {
     fn default() -> Self {
@@ -134,4 +140,6 @@ fn offsets() {
     assert_eq!(&c.out_calls as *const _ as usize - b, 264);
     assert_eq!(&c.pend as *const _ as usize - b, O_PEND as usize);
     assert_eq!(&c.probe_pc as *const _ as usize - b, O_PROBE as usize);
+    assert_eq!(&c.wait_fn as *const _ as usize - b, O_WAIT_FN as usize);
+    assert_eq!(&c.wait_cool as *const _ as usize - b, O_WAIT_COOL as usize);
 }

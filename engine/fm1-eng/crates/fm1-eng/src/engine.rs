@@ -196,6 +196,8 @@ pub struct Blk {
     pub bytes: Option<Vec<u8>>,
     /// patched words pointing here: (arena index, the word to put back)
     pub incoming: Vec<(usize, u32)>,
+    /// (wait skip) its code's length (arena instructions)
+    pub size: usize,
     pub classes: Vec<(u8, u16)>,
     pub overhead: u16,
 }
@@ -225,6 +227,10 @@ pub struct Stats {
     pub fallback_calls: u64,
     pub trans_ns: u64,
     pub escapes_static: u64,
+    /// (wait skip) the wait helper's calls, those that skipped, and the rounds they skipped
+    pub wait_calls: u64,
+    pub wait_skips: u64,
+    pub wait_rounds: u64,
 }
 
 pub struct Engine {
@@ -278,7 +284,20 @@ pub struct Engine {
     pub trace: bool,
     /// (M2b) core 1's engine on the worker (`new_core1`)
     pub core1: bool,
+    /// (wait skip) the wait loops found (`crate::wait`), by index, and by their back edge's
+    /// block (None: not one). XIP code only, so they stay right across flushes.
+    pub waits: Vec<crate::wait::WaitLoop>,
+    wait_at: FxMap<u32, Option<u16>>,
+    /// the loops' cool-down bytes (`Ctx::wait_cool`)
+    wait_cool: Box<[u8; WAIT_MAX]>,
+    /// FM1_WAIT_SKIP (default on; 0 off)
+    pub wait_on: bool,
 }
+
+/// (wait skip) at most this many wait loops (an index fits a byte offset's 12 bits)
+const WAIT_MAX: usize = 4096;
+/// rounds a loop's back edge leaves the helper out after it found no wait on the timer there
+const WAIT_COOL: u8 = 255;
 
 impl Drop for Engine {
     fn drop(&mut self) {
@@ -449,7 +468,12 @@ impl Engine {
             view: std::ptr::null_mut(),
             trace: false,
             core1: false,
+            waits: vec![],
+            wait_at: FxMap::default(),
+            wait_cool: Box::new([0; WAIT_MAX]),
+            wait_on: std::env::var("FM1_WAIT_SKIP").map_or(true, |v| v != "0"),
         });
+        e.ctx.wait_cool = e.wait_cool.as_mut_ptr() as u64;
         e.stubs();
         e.ctx.tab = e.table.as_ptr() as u64;
         e.set_fns::<Soc>();
@@ -470,6 +494,7 @@ impl Engine {
     /// The helpers translated code calls (through `Ctx::fns`), for the host `H`.
     fn set_fns<H: Host>(&mut self) {
         let ev = if H::CORE1 { h_event_c1::<H> as *const () as u64 } else { h_event as *const () as u64 };
+        self.ctx.wait_fn = h_wait as *const () as u64;
         self.ctx.fns = [h_io::<H> as *const () as u64, h_esc::<H> as *const () as u64, h_flags as *const () as u64, h_smc::<H> as *const () as u64, h_pending::<H> as *const () as u64, ev, h_window::<H> as *const () as u64, h_rmw::<H> as *const () as u64];
     }
 
@@ -527,7 +552,7 @@ impl Engine {
         a.ldstp(true, true, 1, 29, 30, SP, 96);
         a.ret();
         // trampolines: k = helper index; full = spill/reload the guest registers
-        let tramp = |a: &mut Asm, k: u32, full: bool| -> usize {
+        let tramp = |a: &mut Asm, fo: u32, full: bool| -> usize {
             let at = a.pos();
             if full {
                 store_regs(a);
@@ -538,7 +563,7 @@ impl Engine {
             }
             a.str_x(BUD, CTX, O_BUDGET);
             a.mov(true, 0, CTX);
-            a.ldr_x(16, CTX, O_FNS + 8 * k);
+            a.ldr_x(16, CTX, fo);
             a.blr(16);
             for (i, (x, y)) in [(8, 9), (10, 11), (12, 13), (14, 15), (16, 17), (4, 30)].iter().enumerate().rev() {
                 a.ldstp(true, true, 2, *x, *y, SP, 16 * (i as i32 + 1));
@@ -551,14 +576,16 @@ impl Engine {
             a.ret();
             at
         };
-        let io = tramp(&mut a, 0, false);
-        let esc = tramp(&mut a, 1, true);
-        let flags = tramp(&mut a, 2, true);
-        let smc = tramp(&mut a, 3, false);
-        let pend = tramp(&mut a, 4, false);
-        let event = tramp(&mut a, 5, true);
-        let win = tramp(&mut a, 6, false);
-        let rmw = tramp(&mut a, 7, false);
+        let f = |k: u32| O_FNS + 8 * k;
+        let io = tramp(&mut a, f(0), false);
+        let esc = tramp(&mut a, f(1), true);
+        let flags = tramp(&mut a, f(2), true);
+        let smc = tramp(&mut a, f(3), false);
+        let pend = tramp(&mut a, f(4), false);
+        let event = tramp(&mut a, f(5), true);
+        let win = tramp(&mut a, f(6), false);
+        let rmw = tramp(&mut a, f(7), false);
+        let wait = tramp(&mut a, O_WAIT_FN, true);
         let base = self.arena.put(&a.code);
         self.enter = base + enter;
         let c = Cpu::new(0);
@@ -576,7 +603,7 @@ impl Engine {
         };
         let poll = self.glob.poll;
         let inl = if self.core1 { None } else { inline_io() };
-        self.glob = Glob { exit: base + exit, io: base + io, esc: base + esc, flags: base + flags, smc: base + smc, pend: base + pend, event: base + event, win: base + win, ie_off, cpu, rmw: base + rmw, inl, poll, probe: self.core1, rep_exit: false, rep_loop: None };
+        self.glob = Glob { exit: base + exit, io: base + io, esc: base + esc, flags: base + flags, smc: base + smc, pend: base + pend, event: base + event, win: base + win, ie_off, cpu, rmw: base + rmw, inl, poll, probe: self.core1, rep_exit: false, rep_loop: None, wait_tr: base + wait, wait: None };
     }
 
     // ---------------------------------------------------------------- memory
@@ -618,7 +645,7 @@ impl Engine {
         let mut ops: Vec<_> = cpu.bops[start as usize..(start + len) as usize].to_vec();
         let ops0_glue = ops[0].glue;
         if !self.precise {
-            perf_glue(&mut ops);
+            self.perf_prepare(cpu, soc, pc, &mut ops);
         }
         let t0 = std::time::Instant::now();
         let at = self.arena.used;
@@ -684,10 +711,39 @@ impl Engine {
                 self.stats.escapes_static += out.escapes as u64;
                 self.stats.trans_ns += t0.elapsed().as_nanos() as u64;
                 self.table_put(pc, host);
-                self.blocks.insert(pc, Blk { pc, end: out.end_pc, host, nops: out.nops, ram, bytes, incoming: vec![], classes: out.classes, overhead: out.overhead });
+                self.blocks.insert(pc, Blk { pc, end: out.end_pc, host, nops: out.nops, ram, bytes, incoming: vec![], size: out.words.len(), classes: out.classes, overhead: out.overhead });
                 Ok(Way::Trans(host))
             }
         }
+    }
+
+    /// Perf mode, before the block at pc is translated: its ops glued (`perf_glue`), and
+    /// `Glob::wait` set for it (core 0: the wait loop it closes, `wait_loop`; else none). (Out
+    /// of line, in place of the glue's call: `way`'s own code stays as the PGO profile knows it.)
+    #[inline(never)]
+    fn perf_prepare<H: Host>(&mut self, cpu: &mut Cpu, soc: &mut H, pc: u32, ops: &mut [fm1_core::engine_api::BOp]) {
+        perf_glue(ops);
+        self.glob.wait = if !H::CORE1 && self.wait_on { self.wait_loop(cpu, soc, pc, ops) } else { None };
+    }
+
+    /// (wait skip) The wait loop whose back edge ends the block at pc (`crate::wait`), with
+    /// TIMER4 computed in code: (its head, its index, a round's instructions).
+    fn wait_loop<H: Host>(&mut self, cpu: &mut Cpu, soc: &mut H, pc: u32, ops: &[fm1_core::engine_api::BOp]) -> Option<(u32, u16, u32)> {
+        self.glob.inl.and_then(|i| i.t4.as_ref())?;
+        let at = |e: &Self, i: u16| {
+            let w = &e.waits[i as usize];
+            (w.head, i, w.len)
+        };
+        if let Some(&w) = self.wait_at.get(&pc) {
+            return w.map(|i| at(self, i));
+        }
+        let found = find_wait(cpu, soc, pc, ops).filter(|_| self.waits.len() < WAIT_MAX);
+        let id = found.map(|w| {
+            self.waits.push(w);
+            (self.waits.len() - 1) as u16
+        });
+        self.wait_at.insert(pc, id);
+        id.map(|i| at(self, i))
     }
 
     /// (M2b, perf mode) A rep loop in progress (and nothing else, `rep_only`), at pc in its body:
@@ -751,6 +807,7 @@ impl Engine {
         let mut g = self.glob;
         g.rep_exit = true;
         g.rep_loop = lp;
+        g.wait = None;
         let h = match trans::translate(pc, &ops, &cpu.swaps, at_idx, g, self.precise, &mut self.ops, None, &mut self.preds, None) {
             None => None,
             Some(out) => {
@@ -1517,6 +1574,191 @@ fn bump_writes<H: Host>(h: &mut H) {
     // SAFETY: only called with H = Soc (`!H::CORE1`)
     let soc = unsafe { &mut *(h as *mut H as *mut Soc) };
     soc.ram.code_writes += 1;
+}
+
+/// (wait skip) A wait loop through XIP blocks from its head to the block at pc, whose last op
+/// (`ops`', as translated) is its back edge: every block of it translated whole, laid out one
+/// after the other, each ending in a branch out of the loop or falling into the next.
+fn find_wait<H: Bus>(cpu: &mut Cpu, soc: &mut H, pc: u32, ops: &[fm1_core::engine_api::BOp]) -> Option<crate::wait::WaitLoop> {
+    use fm1_core::engine_api::{BOp, Fast};
+    let xip = |a: u32| (XIP_BASE..0x0400_0000).contains(&a);
+    let target = |f: &Fast| match *f {
+        Fast::BrR { target, .. } | Fast::BrI { target, .. } | Fast::BrIEq { target, .. } | Fast::BrINe { target, .. } => Some((target, true)),
+        Fast::Goto { target } => Some((target, false)),
+        _ => None,
+    };
+    let (head, _) = target(&ops.last()?.fast)?;
+    if !xip(pc) || !xip(head) || head > pc {
+        return None;
+    }
+    let size = |v: &[BOp]| v.iter().map(|o| o.len as u32).sum::<u32>();
+    let end = pc + size(ops);
+    let mut blocks: Vec<Vec<BOp>> = vec![];
+    let mut pcs = vec![];
+    let mut at = head;
+    loop {
+        let bo = if at == pc {
+            ops.to_vec()
+        } else {
+            let (_, st, len) = cpu.block_at(soc, at).ok()??;
+            let mut v = cpu.bops[st as usize..(st + len) as usize].to_vec();
+            perf_glue(&mut v);
+            v
+        };
+        let next = at + size(&bo);
+        blocks.push(bo);
+        pcs.push(at);
+        if at == pc {
+            break;
+        }
+        if next > pc || blocks.len() >= 8 {
+            return None;
+        }
+        at = next;
+    }
+    let len: u32 = blocks.iter().map(|b| b.len() as u32).sum();
+    if len > 128 {
+        return None;
+    }
+    let mut out = vec![];
+    let mut after = len;
+    let nb = blocks.len();
+    for (bi, bo) in blocks.iter().enumerate() {
+        let nops = bo.len() as u32;
+        after -= nops;
+        for (i, o) in bo.iter().enumerate() {
+            if trans::careful_perf(o, &cpu.swaps) || trans::bop_flags(o) || o.pair_head || o.glue {
+                return None;
+            }
+            let mut exit_taken = false;
+            if o.fast.may_jump() {
+                let (t, cond) = target(&o.fast)?;
+                if i + 1 != bo.len() {
+                    return None;
+                }
+                if bi + 1 == nb {
+                    // (the back edge: taken stays; an unconditional one has no condition)
+                    if !cond {
+                        continue;
+                    }
+                } else {
+                    if !cond || (head..end).contains(&t) {
+                        return None;
+                    }
+                    exit_taken = true;
+                }
+            }
+            out.push(crate::wait::WaitOp { f: o.fast, exit_taken, back: after + nops - i as u32 });
+        }
+    }
+    crate::wait::check(&out)?;
+    Some(crate::wait::WaitLoop { head, back: pc, len, ops: out, blocks: pcs })
+}
+
+/// (wait skip) The back edge of wait loop `id`, its checkpoint passed: the rounds that would go
+/// on before one leaves or the budget is spent (`wait::rounds`), taken off the budget (the
+/// clock and the instruction count follow it). TIMER4's count must be what translated code
+/// computes itself without books (`trans::t4_count`: on, core 0, a clock; outside ISRs not
+/// watched, inside them not watched there and plain), and the loop's other loads plain RAM;
+/// else the loop cools down.
+extern "C" fn h_wait(cp: *mut Ctx, id: u64) -> Ret2 {
+    let (c, e, soc, cpu) = unsafe { parts::<Soc>(cp) };
+    e.stats.wait_calls += 1;
+    let id = id as usize % WAIT_MAX;
+    let r = wait_rounds(c, e, soc, cpu, id);
+    static CHECK: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("FM1_WAIT_SKIP").is_ok_and(|v| v == "check"));
+    if *CHECK {
+        wait_check(c, e, id, &r);
+        return Ret2 { v: 0, flag: 0 };
+    }
+    match r {
+        Ok(n) if n > 0 => {
+            c.budget -= (n * e.waits[id].len as u64) as i64;
+            e.stats.wait_skips += 1;
+            e.stats.wait_rounds += n;
+        }
+        Ok(_) | Err(crate::wait::No::NotNow | crate::wait::No::Unlinked) => {}
+        Err(crate::wait::No::Not) => e.wait_cool[id] = WAIT_COOL,
+    }
+    Ret2 { v: 0, flag: 0 }
+}
+
+/// (wait skip) FM1_WAIT_SKIP=check: nothing skipped, every round run, and each back edge's
+/// count of rounds that go on held against the next: the next back edge one round on if it
+/// said one goes on (else none), and then one fewer where it was short of the budget's.
+/// Differences to stderr (the first 20).
+fn wait_check(c: &Ctx, e: &Engine, id: usize, r: &Result<u64, crate::wait::No>) {
+    static PREV: std::sync::Mutex<(usize, u64, i64, i64, u64)> = std::sync::Mutex::new((usize::MAX, 0, 0, 0, 0));
+    static BAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let l = e.waits[id].len as i64;
+    let at = c.base.wrapping_add((c.r - c.budget) as u64);
+    let n = match r {
+        Ok(n) => *n as i64,
+        Err(crate::wait::No::NotNow) => 0,
+        Err(_) => -1,
+    };
+    let mut p = PREV.lock().unwrap();
+    // (the next back edge calls the helper with two rounds' budget left)
+    if p.0 == id && p.2 >= 0 && p.3 - l >= 2 * l {
+        let next = at == p.1 + l as u64;
+        let short = next && (p.2 as u64) < p.4 && n != p.2 - 1;
+        if (next != (p.2 >= 1) || short) && BAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 {
+            eprintln!("wait check: loop {id} at {} said {} of {} go on; the next back edge at {at} says {n}", p.1, p.2, p.4);
+        }
+    }
+    *p = (id, at, n, c.budget, (c.budget / l) as u64);
+}
+
+fn wait_rounds(c: &Ctx, e: &Engine, soc: &mut Soc, cpu: &Cpu, id: usize) -> Result<u64, crate::wait::No> {
+    use crate::wait::No;
+    let (Some(w), Some(t), Some(mem)) = (e.waits.get(id), e.glob.inl.and_then(|i| i.t4.as_ref()), e.mem.as_ref()) else { return Err(No::Not) };
+    // (the PC limits are looked at where the dispatcher enters a block, never inside linked
+    // code: rounds run or skipped enter none)
+    if cpu.pc_trip || c.budget < 0 {
+        return Err(No::Not);
+    }
+    // every block of the loop translated and linked to the next: rounds that run then never
+    // leave for the dispatcher (a link made on the way, its exit and entry, would come at
+    // another point of the budget after a skip)
+    let linked = (0..w.blocks.len()).all(|i| {
+        let (x, y) = (w.blocks[i], w.blocks[(i + 1) % w.blocks.len()]);
+        let (Some(bx), Some(by)) = (e.blocks.get(&x), e.blocks.get(&y)) else { return false };
+        by.incoming.iter().any(|&(at, _)| at >= bx.host && at < bx.host + bx.size)
+    });
+    if !linked {
+        return Err(No::Unlinked);
+    }
+    // the Periph's words translated code reads for the count (`trans::t4_count`)
+    let p = unsafe { (soc as *mut Soc as *const u8).add(t.block as usize) };
+    let (b8, w32, w64) = unsafe { (|o: u32| *p.add(o as usize), |o: u32| (p.add(o as usize) as *const u32).read(), |o: u32| (p.add(o as usize) as *const u64).read()) };
+    if b8(t.core1) != 0 || w32(t.on) & 1 == 0 || w64(t.hz) == 0 {
+        return Err(No::Not);
+    }
+    let (isr, watch, isr_watch) = (b8(t.in_isr) != 0, b8(t.watch) != 0, b8(t.isr_watch) != 0);
+    let plain = if isr { !isr_watch && (t.isr_plain || !watch) } else { !watch };
+    if !plain {
+        return Err(No::Not);
+    }
+    let clk = crate::wait::WaitClock { addr: t.addr, at: c.base.wrapping_add((c.r - c.budget) as u64), base: w64(t.base), hz: w64(t.hz), rate: t.rate };
+    // plain memory: the guest RAMs as translated code reads them (G + address), aligned
+    let g = mem.g as *const u8;
+    let ram = |a: u32, width: u8, signed: bool| -> Option<u32> {
+        let wd = width as u32;
+        if a % wd != 0 || !mem.ram_src.iter().any(|&(b, l, _)| a >= b && (a - b) as usize + wd as usize <= l) {
+            return None;
+        }
+        let h = unsafe { g.add(a as usize) };
+        Some(unsafe {
+            match (width, signed) {
+                (1, false) => *h as u32,
+                (1, true) => *h as i8 as i32 as u32,
+                (2, false) => (h as *const u16).read() as u32,
+                (2, true) => (h as *const u16).read() as i16 as i32 as u32,
+                _ => (h as *const u32).read(),
+            }
+        })
+    };
+    crate::wait::rounds(w, &c.regs, c.sp, &ram, &clk, c.budget as u64 / w.len as u64)
 }
 
 /// Perf mode, a checkpoint found the budget spent: what `run_blocks` does between two calls

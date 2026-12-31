@@ -45,6 +45,11 @@ pub struct Glob {
     /// in this guest register (16: in `Cpu::rep_count`): the code counts the laps itself, back to its start until the
     /// count is 0 (then it leaves with REP_DONE), leaving at the start when the budget is spent
     pub rep_loop: Option<u8>,
+    /// (wait skip) the wait loops' trampoline (`Engine::stubs`)
+    pub wait_tr: usize,
+    /// (wait skip, perf mode) this block's back edge closes a wait loop on TIMER4
+    /// (`crate::wait`): its head, its index, a round's instructions
+    pub wait: Option<(u32, u16, u32)>,
 }
 
 /// Peripheral words the bus lets compiled code access itself, by register, never by firmware
@@ -477,7 +482,7 @@ pub fn exact_ok(o: &BOp) -> bool {
 
 /// `BOp::flags` (its flags are read later): the hle1 core's; upstream's (vendor/) has no such
 /// field and never glues or compiles such an op
-fn bop_flags(o: &BOp) -> bool {
+pub fn bop_flags(o: &BOp) -> bool {
     #[cfg(feature = "h1core")]
     return o.flags;
     #[cfg(not(feature = "h1core"))]
@@ -1338,9 +1343,39 @@ impl<'a> Tr<'a> {
             }
         }
     }
+    /// (wait skip) on the back edge of a wait loop, past its checkpoint (the budget is not
+    /// spent): the wait helper, which may take whole rounds off the budget (`crate::wait`). Only
+    /// with two rounds' budget left, and not while the loop is cooling down (its byte in
+    /// `Ctx::wait_cool` counts the rounds down: the helper found no wait on the timer there).
+    fn wait_skip(&mut self, target: u32) {
+        let Some((head, id, len)) = self.g.wait else { return };
+        if head != target || self.precise {
+            return;
+        }
+        self.a.addsub_imm(true, true, true, ZR, BUD, (2 * len).min(4095), false);
+        let p_short = self.a.pos();
+        self.a.bcond(C::Lt, 0);
+        self.a.ldr_x(0, CTX, O_WAIT_COOL);
+        assert!(self.a.ldst_uimm(0, 1, 1, 0, id as u32));
+        let p_call = self.a.pos();
+        self.a.cbz(false, false, 1, 0);
+        self.a.addsub_imm(false, true, false, 1, 1, 1, false);
+        assert!(self.a.ldst_uimm(0, 0, 1, 0, id as u32));
+        let p_cool = self.a.pos();
+        self.a.b(0);
+        let call = self.a.pos();
+        self.a.fix(p_call, call);
+        self.a.movw(1, id as u32);
+        let tr = self.g.wait_tr;
+        self.bl_abs(tr);
+        let past = self.a.pos();
+        self.a.fix(p_short, past);
+        self.a.fix(p_cool, past);
+    }
     fn goto(&mut self, target: u32) {
         if target <= self.block_pc {
             self.checkpoint(target);
+            self.wait_skip(target);
         }
         self.link_slot(target, None);
     }
@@ -1357,6 +1392,7 @@ impl<'a> Tr<'a> {
         self.a.fix(bpos, taken);
         if back && !self.precise {
             self.checkpoint(target);
+            self.wait_skip(target);
             self.link_slot(target, None);
         } else {
             let direct = !matches!(br, CondBr::Tbz { .. });

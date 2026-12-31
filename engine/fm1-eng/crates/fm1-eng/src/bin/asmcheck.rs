@@ -109,6 +109,13 @@ fn main() {
     t!("frintm s0, s0", |a| a.frint(3, 0, 0));
     t!("rev16 w19, w20", |a| a.rev16(19, 20));
     t!("strb wzr, [x16, #40]", |a| { a.ldst_uimm(0, 0, ZR, 16, 40); });
+    // (wait skip) the back edge's look at the budget and the loop's cool-down byte
+    t!("cmp x5, #18", |a| a.addsub_imm(true, true, true, ZR, 5, 18, false));
+    t!("ldr x0, [x7, #328]", |a| a.ldr_x(0, 7, 328));
+    t!("ldrb w1, [x0, #4095]", |a| { a.ldst_uimm(0, 1, 1, 0, 4095); });
+    t!("strb w1, [x0, #9]", |a| { a.ldst_uimm(0, 0, 1, 0, 9); });
+    t!("sub w1, w1, #1", |a| a.addsub_imm(false, true, false, 1, 1, 1, false));
+    t!("cbz w1, #12", |a| a.cbz(false, false, 1, 3));
     for (s, f) in v {
         let mut a = Asm::new();
         f(&mut a);

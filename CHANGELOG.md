@@ -7,6 +7,25 @@ All notable changes to FM-1 for the TrimUI Brick. The format follows
 Releases before 1.1.1 were made while the project was developed in a private repository. Their
 entries are kept here as history; 1.1.1 is the first release from this repository.
 
+## [Unreleased]
+
+### Changed
+- Exact skip of guest loops that spin on the chip's timer count. When a translated loop only reads
+  the timer, plain RAM and its own registers, and has no stores, the engine works out how many rounds
+  it will run before its exit condition changes, then jumps the guest clock forward by those rounds in
+  one step. The skip stops at the next device event and at the end of the current slice. Registers,
+  flags, memory, cycle counts, interrupt timing and audio are bit-identical with the skip on or off
+  (checked over 60 guest seconds). Set `FM1_WAIT_SKIP=0` to turn it off, or `FM1_WAIT_SKIP=check` to
+  run without skipping and report each prediction that would have been wrong.
+
+  | Firmware (Brick Pro, sound on, notes played) | 1.2.2 | this build |
+  |---|---|---|
+  | CoralFlower 8.1 | 0.80x, CPU 99% | 1.00x, CPU 90% |
+  | SHRUB 2026-12-13 | 0.92x, CPU 99% | 1.00x, CPU 83% |
+
+  Other firmwares tested (Baud Girl v102 and 1.0.3, SHRUB 2026-12-12, V2.68, v1.92 and V2.90) run
+  at the same speed with the same or lower CPU use.
+
 ## [1.2.2] - 2026-12-31
 
 ### Changed
