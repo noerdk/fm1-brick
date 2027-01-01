@@ -25,6 +25,7 @@ sets a value the binary would not, both are given. Every launch writes a `Switch
 | `FM1_ENGINE` | engine | `upstream` or `0`: upstream's emulator with its JIT (the old path). `eng` or `1`: the engine (the default anyway). |
 | `FM1_ENG_CORE1` | on | `0`: core 1 runs on the interpreter instead of its own engine. |
 | `FM1_ENG_REP` | on | `0`: `rep` loop bodies through the interpreter. |
+| `FM1_WAIT_SKIP` | on | (1.2.3) Loops that only wait on the chip's timer are run out in one step, up to the next device event, with bit-identical results. `0`: every round is run. `check`: every round is run, and each skip that would have been wrong is reported in `fm1.log`. |
 | `FM1_ENG_PROF` | off | Sample every 1 ms of CPU time whether the emulator thread is in translated code, and report it in the `Engine:` line. |
 | `FM1_MHZ` | 240 | Guest clock in MHz (40–480) for every firmware. |
 | `FM1_NO_JIT` | off | Set: upstream's interpreter instead of its JIT (upstream path). |

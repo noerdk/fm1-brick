@@ -29,6 +29,7 @@ otherwise. "Bench" is the headless benchmark with held notes, and "port" is the 
 | 2026-12-31 | **v1.2.0: the Smart Pro, MIDI CC and the MIDI view**: nullband's Smart Pro layout in the same binary, a real FM-1 running CTL-1 as the controller, `midi.ini`, the firmware folder watched | With sound on a Brick Pro: as fast as 1.1.1 or faster on all six firmwares; Baud Girl's clicks gone with Latency: Stable |
 | 2026-12-31 | **v1.2.1: updates over the air, the CPU held at its top clock, Latency per firmware**: SELECT in the picker updates the port from its GitHub releases (checked, with the version before kept); `FM-1.sh` keeps KNULLI's governor from slowing the cores between the emulator's runs | Baud Girl v102 and 1.0.3 with the default Latency: the sound queue never ran empty in 105 s (11-12 times before); the other firmwares as fast or faster |
 | 2026-12-31 | **v1.2.2: the timer count without divides**: translated code reads the chip's timer with a multiply and a shift at 240 MHz; the first release installed through the port's own updater | CoralFlower 8.1 0.72x → 0.80x, SHRUB 2026-12-13 0.87x → 0.93x, the others 1.00x |
+| 2027-01-01 | **v1.2.3: waits on the timer skipped exactly**: a translated loop that only reads the chip's timer and plain memory is run out in one step, up to the next device event, with the same results as running it round by round | CoralFlower 8.1 0.80x → 1.00x, SHRUB 2026-12-13 0.93x → 1.00x, the others 1.00x with the same or less CPU |
 
 
 The old path (deep1–deep14) was a series of patches to upstream's JIT. It is not in this

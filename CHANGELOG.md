@@ -7,7 +7,7 @@ All notable changes to FM-1 for the TrimUI Brick. The format follows
 Releases before 1.1.1 were made while the project was developed in a private repository. Their
 entries are kept here as history; 1.1.1 is the first release from this repository.
 
-## [Unreleased]
+## [1.2.3] - 2027-01-01
 
 ### Changed
 - Exact skip of guest loops that spin on the chip's timer count. When a translated loop only reads
@@ -351,6 +351,7 @@ newest work is listed first.
 - Upstream fm1-emu has 72 commits since the core this release is built on (`59842ca`); they are
   not merged yet.
 
+[1.2.3]: ../../releases/tag/v1.2.3
 [1.2.2]: ../../releases/tag/v1.2.2
 [1.2.1]: ../../releases/tag/v1.2.1
 [1.2.0]: ../../releases/tag/v1.2.0

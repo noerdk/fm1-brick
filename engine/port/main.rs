@@ -11298,7 +11298,7 @@ mod update {
 
     macro_rules! version {
         () => {
-            "1.2.2"
+            "1.2.3"
         };
     }
     /// This port's version (the release's tag without its v).

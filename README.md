@@ -8,7 +8,7 @@
 Load your own firmware from the SD card, or browse and install firmwares from
 [The Firmware Hub](https://thefirmwarehub.com) right on the device.
 
-[![Release](https://img.shields.io/badge/release-v1.2.2-42f5f5?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.2.3-42f5f5?style=flat-square)](CHANGELOG.md)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-5fe3a1?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-KNULLI%20%C2%B7%20Brick%20%2F%20Brick%20Pro%20%2F%20Smart%20Pro-f2c46d?style=flat-square)](#install)
 [![Rust](https://img.shields.io/badge/rust-stable-ff7a59?style=flat-square)](docs/building.md)
@@ -142,7 +142,7 @@ You need a TrimUI Brick, Brick Pro or Smart Pro running [KNULLI](https://knulli.
 works on all of them: the port takes the Smart Pro's layout when the display is 16:9
 (`FM1_DEVICE` sets it by hand, [docs/configuration.md](docs/configuration.md)).
 
-1. Download `FM-1-Brick-v1.2.2.zip` from the [latest release](../../releases/latest).
+1. Download `FM-1-Brick-v1.2.3.zip` from the [latest release](../../releases/latest).
 2. Unzip it onto the SD card's `roms/` share, so that you get `roms/ports/FM-1.sh` and
    `roms/ports/fm1/`. On the device the folder is `/userdata/roms/ports`.
 3. Put your firmware packages (`.fwsc`) into `roms/ports/fm1/firmware/`, or skip this step and
@@ -215,8 +215,8 @@ notes each, steady state from 20 s after the firmware was chosen, every firmware
 | OberVave 3.9 | 0.999 | 0 | ✅ |
 | X0X 1.3.1 | 0.999 | 0 | ✅ (at 97–98 % CPU) |
 | Melodee 1.6.1 | 0.867 | 0 | ⚠️ does not keep up yet (measured before 1.2.2) |
-| SHRUB 2026-12-13 | 0.93 | – | ⚠️ 0.87 before 1.2.2; short of CPU on the FM-1's second core |
-| CoralFlower 8.1 | 0.80 | – | ⚠️ does not keep up yet (0.72 before 1.2.2) |
+| SHRUB 2026-12-13 | 0.998 | – | ✅ from 1.2.3 (0.93 in 1.2.2; 83 % CPU) |
+| CoralFlower 8.1 | 0.996 | – | ✅ from 1.2.3 (0.80 in 1.2.2; 90 % CPU) |
 
 **Clicks in a firmware?** From 1.2.1, `FM-1.sh` holds the CPU at its top clock while the port
 runs. KNULLI's governor used to lower the clock while the emulator slept between its runs, and
@@ -227,8 +227,8 @@ runs, and `FM1_CPU_FLOOR=0` turns it off. If a firmware still clicks, open the p
 while it plays and set **Latency** to **Stable**. That gives a bigger audio buffer, for that firmware only,
 from its next start, with about 60 ms more delay. Baud Girl still misses about 10 audio blocks in
 105 s of its own; upstream fm1-emu misses them at the same moments, so engine speed is not the
-cause. SHRUB 2026-12-13 (0.93x from 1.2.2) and CoralFlower 8.1 (0.80x) are short of CPU even at
-the top clock; Latency cannot help them.
+cause. SHRUB 2026-12-13 and CoralFlower 8.1 were short of CPU even at the top clock until 1.2.3,
+which skips their waits on the chip's timer in one step.
 
 The Smart Pro has the Brick's chip. Its layout was tried on one Smart Pro (the Smart Pro S is
 untested); there, the LCD's smoothing also takes time, and the heaviest firmwares can drop sound.
